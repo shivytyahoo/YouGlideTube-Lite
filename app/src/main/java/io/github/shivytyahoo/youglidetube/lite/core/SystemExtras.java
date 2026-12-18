@@ -1821,9 +1821,10 @@ public final class SystemExtras {
      * the developer publishes it, and the About row follows.
      */
     public static final String[][] DONATION_LINKS = {
-            {"Star on GitHub", "https://github.com/shivytyahoo/YouGlideTube"},
+            {"Star on GitHub", "https://github.com/shivytyahoo/YouGlideTube-Lite"},
             {"Developer on GitHub", "https://github.com/shivytyahoo"},
-            {"Project page", "https://shivytyahoo.github.io/YouGlideTube/"},
+            {"Project page", "https://github.com/shivytyahoo/YouGlideTube-Lite"},
+            {"Report a bug", "https://github.com/shivytyahoo/YouGlideTube-Lite/issues"},
     };
 
     // --------------------------------------------------- #72 scrobbling
