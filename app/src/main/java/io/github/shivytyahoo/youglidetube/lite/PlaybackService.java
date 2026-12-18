@@ -944,6 +944,10 @@ public final class PlaybackService extends Service {
                         if (manifest != null) {
                             source = new DashMediaSource
                                     .Factory(httpFactory)
+                                    .setLoadErrorHandlingPolicy(
+                                            new io.github.shivytyahoo
+                                                    .youglidetube.lite.core
+                                                    .FastFailLoadErrorPolicy())
                                     .createMediaSource(manifest,
                                             MediaItem.fromUri(
                                                     android.net.Uri
