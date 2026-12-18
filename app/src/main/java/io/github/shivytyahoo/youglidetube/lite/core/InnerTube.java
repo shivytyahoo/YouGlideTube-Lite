@@ -499,9 +499,64 @@ public final class InnerTube {
      * commentEntityPayloads keyed by commentKey, with like/reply counts
      * in the entity toolbar. Pass the returned continuation for more.
      */
+    // First-page comments cache + in-flight dedupe: opening the
+    // sheet must be instant when the page was prefetched while the
+    // video started, and preview + sheet must never fire the same
+    // two-request chain twice.
+    private static final Map<String, CommentsPage> COMMENTS_CACHE =
+            new LinkedHashMap<String, CommentsPage>();
+    private static final Map<String, Long> COMMENTS_CACHE_AT =
+            new LinkedHashMap<String, Long>();
+    private static final Map<String, List<Callback<CommentsPage>>>
+            COMMENTS_IN_FLIGHT =
+            new LinkedHashMap<String, List<Callback<CommentsPage>>>();
+    private static final ExecutorService COMMENTS_POOL =
+            Executors.newCachedThreadPool();
+    private static final long COMMENTS_TTL_MS = 10 * 60 * 1000L;
+
+    /** Warm the first comments page in parallel with playback. */
+    public static void prefetchComments(final String videoId) {
+        if (videoId == null || videoId.isEmpty()) {
+            return;
+        }
+        comments(videoId, null, new Callback<CommentsPage>() {
+            @Override
+            public void onResult(CommentsPage page) {
+            }
+
+            @Override
+            public void onError(String message) {
+            }
+        });
+    }
+
     public static void comments(final String videoId, final String continuation,
                                 final Callback<CommentsPage> cb) {
-        POOL.execute(new Runnable() {
+        if (continuation == null) {
+            synchronized (COMMENTS_CACHE) {
+                CommentsPage cached = COMMENTS_CACHE.get(videoId);
+                Long at = COMMENTS_CACHE_AT.get(videoId);
+                if (cached != null && at != null
+                        && System.currentTimeMillis() - at
+                                < COMMENTS_TTL_MS) {
+                    Diagnostics.log("Comments cache hit video="
+                            + videoId);
+                    deliver(cb, cached);
+                    return;
+                }
+                List<Callback<CommentsPage>> waiters =
+                        COMMENTS_IN_FLIGHT.get(videoId);
+                if (waiters != null) {
+                    waiters.add(cb);
+                    return;
+                }
+                waiters = new ArrayList<Callback<CommentsPage>>();
+                waiters.add(cb);
+                COMMENTS_IN_FLIGHT.put(videoId, waiters);
+            }
+        }
+        final long startedMs = System.currentTimeMillis();
+        COMMENTS_POOL.execute(new Runnable() {
             @Override
             public void run() {
                 try {
@@ -526,7 +581,8 @@ public final class InnerTube {
                                     + " continuation (off or shape drift)");
                             CommentsPage page = new CommentsPage();
                             page.disabled = true;
-                            deliver(cb, page);
+                            deliverComments(videoId, continuation, cb,
+                                    page, startedMs);
                             return;
                         }
                     }
@@ -546,12 +602,67 @@ public final class InnerTube {
                             + page.countText + " sortTokens="
                             + page.sortTokens.size() + " continuation="
                             + (page.continuation != null));
-                    deliver(cb, page);
+                    deliverComments(videoId, continuation, cb, page,
+                            startedMs);
                 } catch (Exception e) {
-                    deliverError(cb, e);
+                    failComments(videoId, continuation, cb, e);
                 }
             }
         });
+    }
+
+    private static void deliverComments(String videoId,
+                                        String continuation,
+                                        Callback<CommentsPage> cb,
+                                        CommentsPage page,
+                                        long startedMs) {
+        Diagnostics.log("Comments loaded in "
+                + (System.currentTimeMillis() - startedMs) + "ms");
+        if (continuation != null) {
+            deliver(cb, page);
+            return;
+        }
+        List<Callback<CommentsPage>> waiters;
+        synchronized (COMMENTS_CACHE) {
+            COMMENTS_CACHE.put(videoId, page);
+            COMMENTS_CACHE_AT.put(videoId,
+                    System.currentTimeMillis());
+            while (COMMENTS_CACHE.size() > 8) {
+                String eldest = COMMENTS_CACHE.keySet().iterator()
+                        .next();
+                COMMENTS_CACHE.remove(eldest);
+                COMMENTS_CACHE_AT.remove(eldest);
+            }
+            waiters = COMMENTS_IN_FLIGHT.remove(videoId);
+        }
+        if (waiters == null || waiters.isEmpty()) {
+            deliver(cb, page);
+            return;
+        }
+        for (Callback<CommentsPage> waiter : waiters) {
+            deliver(waiter, page);
+        }
+    }
+
+    private static void failComments(String videoId,
+                                     String continuation,
+                                     Callback<CommentsPage> cb,
+                                     Exception e) {
+        if (continuation != null) {
+            deliverError(cb, e);
+            return;
+        }
+        List<Callback<CommentsPage>> waiters;
+        synchronized (COMMENTS_CACHE) {
+            waiters = COMMENTS_IN_FLIGHT.remove(videoId);
+        }
+        if (waiters == null || waiters.isEmpty()) {
+            deliverError(cb, e);
+            return;
+        }
+        for (Callback<CommentsPage> waiter : waiters) {
+            deliverError(waiter, e);
+        }
     }
 
     /**
