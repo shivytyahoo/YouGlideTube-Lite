@@ -743,6 +743,9 @@ public final class ShortsActivity extends Activity {
             startPlayback(0, gen);
         }
         prefetchAhead();
+        // Warm this Short's comments while it plays; the sheet then
+        // opens instantly from cache.
+        InnerTube.prefetchComments(item.item.id);
     }
 
     /** Keep only the window around the current Short resolved. */
