@@ -1454,18 +1454,18 @@ public final class MainActivity extends Activity
             }
         });
         box.addView(github);
-        Button project = Ui.button(this, "YouGlideTube on GitHub");
+        Button project = Ui.button(this, "YouGlideTube Lite on GitHub");
         LinearLayout.LayoutParams projectParams = wrap();
         projectParams.setMargins(0, Ui.dp(this, 10), 0, 0);
         box.addView(project, projectParams);
         project.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openUrl("https://github.com/shivytyahoo/YouGlideTube");
+                openUrl("https://github.com/shivytyahoo/YouGlideTube-Lite");
             }
         });
         TextView projectUrl = Ui.text(this,
-                "github.com/shivytyahoo/YouGlideTube", 13, Ui.TEXT_SECONDARY, false);
+                "github.com/shivytyahoo/YouGlideTube-Lite", 13, Ui.TEXT_SECONDARY, false);
         projectUrl.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams urlParams = centredText();
         urlParams.gravity = Gravity.CENTER_HORIZONTAL;
