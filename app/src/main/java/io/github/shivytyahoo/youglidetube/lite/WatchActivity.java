@@ -873,6 +873,9 @@ public final class WatchActivity extends Activity
 
     private void startPlayback(final int attempt, final boolean metadataOnly) {
         clientAttempt = attempt;
+        // Watch owns the heap now: shrink the Shorts segment bank
+        // so it never competes with the Watch buffer cushion.
+        SegmentHttpDataSource.trimCache(8L * 1024 * 1024);
         if (attempt == 0 && !metadataOnly) {
             checkLiveEarly();
         }
@@ -927,6 +930,7 @@ public final class WatchActivity extends Activity
                 MediaSource source;
                 if (manifest != null) {
                     source = new DashMediaSource.Factory(httpFactory)
+                            .setLoadErrorHandlingPolicy(new io.github.shivytyahoo.youglidetube.lite.core.FastFailLoadErrorPolicy())
                             .createMediaSource(manifest,
                                     MediaItem.fromUri(Uri.parse("lite://watch/" + videoId)));
                 } else if (!result.progressive.isEmpty()) {
