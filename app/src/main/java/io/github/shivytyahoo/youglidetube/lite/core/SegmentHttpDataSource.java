@@ -118,6 +118,41 @@ public final class SegmentHttpDataSource extends BaseDataSource
     }
 
     private long openInternal(DataSpec dataSpec) throws IOException {
+        // A refused segment (403/410/429/5xx) used to surface as
+        // source error 2004 and throw playback onto the client
+        // ladder - a visible break for one refused chunk. Retry
+        // the same byte range here first, alternating the range
+        // form (URL range, then header range), so the buffer and
+        // position never move. Only a range refused on every
+        // attempt reaches the player error path.
+        IOException lastError = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                return openOnce(dataSpec, attempt);
+            } catch (InvalidResponseCodeException e) {
+                int code = e.responseCode;
+                if (code != 403 && code != 410 && code != 429
+                        && code < 500) {
+                    throw e;
+                }
+                lastError = e;
+                Diagnostics.log("Segment refused HTTP " + code
+                        + " attempt=" + (attempt + 1)
+                        + " pos=" + dataSpec.position
+                        + " retrying same range");
+                try {
+                    Thread.sleep(300L * (attempt + 1));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+        throw lastError;
+    }
+
+    private long openOnce(DataSpec dataSpec, int attempt)
+            throws IOException {
         currentSpec = dataSpec;
         uri = dataSpec.uri;
         openStartedMs = System.currentTimeMillis();
@@ -126,7 +161,7 @@ public final class SegmentHttpDataSource extends BaseDataSource
         transferInitializing(dataSpec);
         String url = dataSpec.uri.toString();
         boolean streamHost = url.contains("googlevideo.com");
-        if (streamHost && (dataSpec.position > 0
+        if (streamHost && attempt == 0 && (dataSpec.position > 0
                 || dataSpec.length != C.LENGTH_UNSET)) {
             url = rangedUrl(url, dataSpec.position, dataSpec.length);
         }
@@ -142,7 +177,7 @@ public final class SegmentHttpDataSource extends BaseDataSource
         for (Map.Entry<String, String> e : requestProperties.entrySet()) {
             connection.setRequestProperty(e.getKey(), e.getValue());
         }
-        if (!streamHost && dataSpec.position > 0) {
+        if ((!streamHost || attempt > 0) && dataSpec.position > 0) {
             String range = "bytes=" + dataSpec.position + "-";
             if (dataSpec.length != C.LENGTH_UNSET) {
                 range += dataSpec.position + dataSpec.length - 1;
