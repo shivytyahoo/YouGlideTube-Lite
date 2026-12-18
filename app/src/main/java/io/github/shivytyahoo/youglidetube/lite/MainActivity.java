@@ -922,7 +922,16 @@ public final class MainActivity extends Activity
     }
 
     /** Badge = local unread only (local read/dismiss state + local inbox). */
+    private long lastNotifBadgeFetchMs;
+
     private void refreshNotifBadge() {
+        // Every resume used to refetch the whole inbox just for
+        // the badge number. One fetch a minute is plenty.
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - lastNotifBadgeFetchMs < 60_000L) {
+            return;
+        }
+        lastNotifBadgeFetchMs = nowMs;
         if (!auth.signedIn()) {
             if (notifBadge != null) {
                 notifBadge.setVisibility(View.GONE);
