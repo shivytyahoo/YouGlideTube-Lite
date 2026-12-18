@@ -1246,13 +1246,13 @@ public final class SettingsActivity extends Activity {
             }
         });
         box.addView(github);
-        Button project = Ui.button(this, "YouGlideTube on GitHub");
+        Button project = Ui.button(this, "YouGlideTube Lite on GitHub");
         LinearLayout.LayoutParams projectParams = wrap();
         projectParams.setMargins(0, Ui.dp(this, 10), 0, 0);
         project.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openUrl("https://github.com/shivytyahoo/YouGlideTube");
+                openUrl("https://github.com/shivytyahoo/YouGlideTube-Lite");
             }
         });
         box.addView(project, projectParams);
