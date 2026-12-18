@@ -130,6 +130,21 @@ public final class SegmentHttpDataSource extends BaseDataSource
         }
     }
 
+    /** Drop eldest Shorts cache entries until at most {@code capBytes}
+     *  remain. Called when Watch starts so the Shorts bank never
+     *  competes with the Watch buffer for heap. */
+    public static void trimCache(long capBytes) {
+        synchronized (CACHE) {
+            Iterator<Map.Entry<String, byte[]>> it =
+                    CACHE.entrySet().iterator();
+            while (cacheBytes > capBytes && it.hasNext()) {
+                Map.Entry<String, byte[]> eldest = it.next();
+                cacheBytes -= eldest.getValue().length;
+                it.remove();
+            }
+        }
+    }
+
     /** True when a prefix of at least {@code bytes} is already banked. */
     public static boolean hasPrefix(String url, long bytes) {
         synchronized (CACHE) {
@@ -323,14 +338,18 @@ public final class SegmentHttpDataSource extends BaseDataSource
         // form (URL range, then header range), so the buffer and
         // position never move. Only a range refused on every
         // attempt reaches the player error path.
+        // 403/410 means this URL is refused/expired: retrying the
+        // same URL cannot succeed (diagnostics: the same two ranges
+        // refused for over a minute, video stuck). Throw at once so
+        // the player error walks the client ladder to fresh URLs.
+        // Only 429/5xx are transient enough for one retry.
         IOException lastError = null;
-        for (int attempt = 0; attempt < 3; attempt++) {
+        for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 return openOnce(dataSpec, attempt);
             } catch (InvalidResponseCodeException e) {
                 int code = e.responseCode;
-                if (code != 403 && code != 410 && code != 429
-                        && code < 500) {
+                if (code != 429 && code < 500) {
                     throw e;
                 }
                 lastError = e;
