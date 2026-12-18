@@ -11,8 +11,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.io.ByteArrayOutputStream;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -42,7 +45,162 @@ public final class SegmentHttpDataSource extends BaseDataSource
     private static final AtomicLong TOTAL_BYTES = new AtomicLong();
     private static final AtomicLong TOTAL_MS = new AtomicLong();
 
+    // ------------------------------------------------- in-memory cache
+    // Shorts only (opt-in per factory): the first seconds of the next
+    // Shorts are prefetched into RAM and every segment played is kept
+    // write-through, so a swipe, a swipe back and every loop restart
+    // start from memory instead of paying a cold segment fetch
+    // (diagnostics showed 150-1500ms first-byte waits on ~161KB
+    // chunks, which is exactly the stall felt at each swipe/loop).
+    // One bounded LRU pool; Watch/Music keep the plain network path.
+    private static final long CACHE_CAP_BYTES = 28L * 1024 * 1024;
+    private static final long CACHE_ENTRY_MAX = 7L * 1024 * 1024;
+    private static final LinkedHashMap<String, byte[]> CACHE =
+            new LinkedHashMap<String, byte[]>(64, 0.75f, true);
+    private static long cacheBytes;
+    private static final AtomicInteger CACHE_HITS = new AtomicInteger();
+
+    /** Checked between reads so a stale prefetch stops at once. */
+    public interface CancelCheck {
+        boolean cancelled();
+    }
+
+    private static String cacheKey(String url, long position) {
+        return url + "|" + position;
+    }
+
+    private static void cachePut(String url, long position, byte[] data) {
+        if (data == null || data.length == 0
+                || data.length > CACHE_ENTRY_MAX) {
+            return;
+        }
+        synchronized (CACHE) {
+            String key = cacheKey(url, position);
+            byte[] old = CACHE.get(key);
+            if (old != null && old.length >= data.length) {
+                return; // keep the longer prefix already banked
+            }
+            if (old != null) {
+                cacheBytes -= old.length;
+            }
+            CACHE.put(key, data);
+            cacheBytes += data.length;
+            Iterator<Map.Entry<String, byte[]>> it =
+                    CACHE.entrySet().iterator();
+            while (cacheBytes > CACHE_CAP_BYTES && it.hasNext()) {
+                Map.Entry<String, byte[]> eldest = it.next();
+                if (eldest.getKey().equals(key)) {
+                    continue;
+                }
+                cacheBytes -= eldest.getValue().length;
+                it.remove();
+            }
+        }
+    }
+
+    /**
+     * Cached bytes covering [position, position+length), or null.
+     * Serves exact segment entries and any sub-range of a prefetched
+     * prefix (position 0), which is how init/index/first segments hit
+     * regardless of where the segment boundaries fall.
+     */
+    private static byte[] cacheGet(String url, long position, long length,
+                                   int[] offsetOut) {
+        // Unbounded requests (progressive fallback) always go to the
+        // network: a cached prefix would read as end-of-stream and
+        // cut the video short. DASH segment requests are bounded.
+        if (length == C.LENGTH_UNSET || length <= 0) {
+            return null;
+        }
+        synchronized (CACHE) {
+            byte[] exact = CACHE.get(cacheKey(url, position));
+            if (exact != null && exact.length >= length) {
+                offsetOut[0] = 0;
+                return exact;
+            }
+            if (position > 0) {
+                byte[] prefix = CACHE.get(cacheKey(url, 0));
+                if (prefix != null
+                        && position + length <= prefix.length) {
+                    offsetOut[0] = (int) position;
+                    return prefix;
+                }
+            }
+            return null;
+        }
+    }
+
+    /** True when a prefix of at least {@code bytes} is already banked. */
+    public static boolean hasPrefix(String url, long bytes) {
+        synchronized (CACHE) {
+            byte[] prefix = CACHE.get(cacheKey(url, 0));
+            return prefix != null && prefix.length >= bytes;
+        }
+    }
+
+    /**
+     * Fetch the first {@code bytes} of a stream into the cache on the
+     * caller's (background) thread. A partial prefix is still banked
+     * when cancelled or cut short: init/index plus part of the first
+     * segment already removes most of the cold-start wait.
+     * Returns bytes banked (0 when already cached or failed).
+     */
+    public static long prefetchPrefix(String url, String userAgent,
+                                      long bytes, CancelCheck cancel) {
+        if (url == null || bytes <= 0 || hasPrefix(url, bytes)) {
+            return 0;
+        }
+        long started = System.currentTimeMillis();
+        HttpURLConnection conn = null;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            conn = (HttpURLConnection) new URL(
+                    rangedUrl(url, 0, bytes)).openConnection();
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(20000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            conn.setRequestProperty("Connection", "keep-alive");
+            if (userAgent != null && !userAgent.isEmpty()) {
+                conn.setRequestProperty("User-Agent", userAgent);
+            }
+            if (conn.getResponseCode() < 200
+                    || conn.getResponseCode() >= 300) {
+                return 0;
+            }
+            InputStream in = conn.getInputStream();
+            byte[] buf = new byte[64 * 1024];
+            int read;
+            while (out.size() < bytes
+                    && (read = in.read(buf, 0,
+                            (int) Math.min(buf.length,
+                                    bytes - out.size()))) != -1) {
+                out.write(buf, 0, read);
+                if (cancel != null && cancel.cancelled()) {
+                    break;
+                }
+            }
+            in.close();
+        } catch (IOException e) {
+            // Prefetch is best-effort; playback fetches normally.
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+        byte[] data = out.toByteArray();
+        if (data.length < 32 * 1024) {
+            return 0;
+        }
+        cachePut(url, 0, data);
+        Diagnostics.log("Segment prefetch prefix bytes=" + data.length
+                + " ms=" + (System.currentTimeMillis() - started)
+                + " cacheKB=" + (cacheBytes / 1024));
+        return data.length;
+    }
+
     private final String userAgent;
+    private final boolean useCache;
     private final Map<String, String> requestProperties =
             new HashMap<String, String>();
 
@@ -58,22 +216,35 @@ public final class SegmentHttpDataSource extends BaseDataSource
     private long firstByteMs;
     private boolean opened;
     private DataSpec currentSpec;
+    // Cache serving / write-through state for this open.
+    private byte[] cacheData;
+    private int cacheOffset;
+    private byte[] capture;
+    private int captureLength;
 
-    private SegmentHttpDataSource(String userAgent) {
+    private SegmentHttpDataSource(String userAgent, boolean useCache) {
         super(true);
         this.userAgent = userAgent;
+        this.useCache = useCache;
     }
 
     public static final class Factory implements HttpDataSource.Factory {
         private final String userAgent;
+        private final boolean useCache;
 
         public Factory(String userAgent) {
+            this(userAgent, false);
+        }
+
+        /** {@code useCache}: serve/bank the Shorts segment cache. */
+        public Factory(String userAgent, boolean useCache) {
             this.userAgent = userAgent;
+            this.useCache = useCache;
         }
 
         @Override
         public HttpDataSource createDataSource() {
-            return new SegmentHttpDataSource(userAgent);
+            return new SegmentHttpDataSource(userAgent, useCache);
         }
 
         @Override
@@ -118,6 +289,33 @@ public final class SegmentHttpDataSource extends BaseDataSource
     }
 
     private long openInternal(DataSpec dataSpec) throws IOException {
+        if (useCache) {
+            int[] offset = new int[1];
+            byte[] hit = cacheGet(dataSpec.uri.toString(),
+                    dataSpec.position, dataSpec.length, offset);
+            if (hit != null) {
+                currentSpec = dataSpec;
+                uri = dataSpec.uri;
+                openStartedMs = System.currentTimeMillis();
+                firstByteMs = openStartedMs;
+                bytesRead = 0;
+                cacheData = hit;
+                cacheOffset = offset[0];
+                remaining = dataSpec.length != C.LENGTH_UNSET
+                        ? dataSpec.length
+                        : hit.length - offset[0];
+                responseCode = 200;
+                opened = true;
+                transferInitializing(dataSpec);
+                transferStarted(dataSpec);
+                int hits = CACHE_HITS.incrementAndGet();
+                if (hits % 20 == 0) {
+                    Diagnostics.log("Segment cache hits=" + hits
+                            + " cacheKB=" + (cacheBytes / 1024));
+                }
+                return remaining;
+            }
+        }
         // A refused segment (403/410/429/5xx) used to surface as
         // source error 2004 and throw playback onto the client
         // ladder - a visible break for one refused chunk. Retry
@@ -205,6 +403,13 @@ public final class SegmentHttpDataSource extends BaseDataSource
             remaining = C.LENGTH_UNSET;
         }
         opened = true;
+        capture = null;
+        captureLength = 0;
+        if (useCache && dataSpec.length != C.LENGTH_UNSET
+                && dataSpec.length > 0
+                && dataSpec.length <= CACHE_ENTRY_MAX) {
+            capture = new byte[(int) dataSpec.length];
+        }
         transferStarted(dataSpec);
         return remaining;
     }
@@ -229,6 +434,23 @@ public final class SegmentHttpDataSource extends BaseDataSource
         }
         int toRead = remaining == C.LENGTH_UNSET
                 ? length : (int) Math.min(length, remaining);
+        if (cacheData != null) {
+            // Memory hit: no bytesTransferred, so the bandwidth
+            // meter never mistakes cache speed for network speed.
+            int read = Math.min(toRead,
+                    cacheData.length - cacheOffset);
+            if (read <= 0) {
+                return C.RESULT_END_OF_INPUT;
+            }
+            System.arraycopy(cacheData, cacheOffset, buffer, offset,
+                    read);
+            cacheOffset += read;
+            bytesRead += read;
+            if (remaining != C.LENGTH_UNSET) {
+                remaining -= read;
+            }
+            return read;
+        }
         int read = input.read(buffer, offset, toRead);
         if (read == -1) {
             if (remaining != C.LENGTH_UNSET && remaining > 0) {
@@ -245,6 +467,12 @@ public final class SegmentHttpDataSource extends BaseDataSource
         bytesRead += read;
         if (remaining != C.LENGTH_UNSET) {
             remaining -= read;
+        }
+        if (capture != null
+                && captureLength + read <= capture.length) {
+            System.arraycopy(buffer, offset, capture, captureLength,
+                    read);
+            captureLength += read;
         }
         bytesTransferred(read);
         return read;
@@ -268,7 +496,19 @@ public final class SegmentHttpDataSource extends BaseDataSource
             if (opened) {
                 opened = false;
                 transferEnded();
-                logFetch();
+                if (cacheData != null) {
+                    cacheData = null;
+                } else {
+                    // Bank the fully-read segment: the loop restart
+                    // and a swipe back then play from memory.
+                    if (capture != null && currentSpec != null
+                            && captureLength == capture.length) {
+                        cachePut(currentSpec.uri.toString(),
+                                currentSpec.position, capture);
+                    }
+                    capture = null;
+                    logFetch();
+                }
             }
         }
     }

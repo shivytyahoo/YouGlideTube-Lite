@@ -84,10 +84,14 @@ import io.github.shivytyahoo.youglidetube.lite.ui.Ui;
  * A single ExoPlayer and a single surface serve every page: swiping (or
  * D-pad up/down on TV) swaps the media source and
  * the overlay text, nothing else is built. The current Short autoplays
- * and loops; only the next Short's stream URLs and overlay are resolved
- * ahead of time, never a second decoder, so RAM stays flat however far
- * the feed scrolls. Quality is Auto capped at 1080x1920 — a Short never
- * needs more, and weak hardware stays smooth.
+ * and loops. The next three Shorts are resolved ahead (streams,
+ * overlay, poster) and the first seconds of the next two are
+ * prefetched into the segment cache, so a swipe starts from memory
+ * with the poster already up instead of paying a cold resolve plus
+ * cold segment fetches; played segments stay cached write-through,
+ * so loop restarts and swipes back are local too. Never a second
+ * decoder, so RAM stays flat however far the feed scrolls. Quality
+ * is Auto capped at display size, or the manual lock when set.
  *
  * Playback uses the same silent client ladder as Watch: if one client's
  * streams are refused, the next client is asked; only when every rung
@@ -112,8 +116,28 @@ public final class ShortsActivity extends Activity {
     private int clientAttempt;
     private boolean progressiveTried;
     private PlayerResult lastResult;
-    private String prefetchedId;
-    private PlayerResult prefetchedResult;
+    // Next Shorts resolved ahead of the swipe (id -> streams), plus
+    // the ids whose resolve is still in flight. Kept across swipes
+    // both ways so going back is instant too; trimmed to the window
+    // around the current index.
+    private final Map<String, PlayerResult> resolvedAhead =
+            new java.util.LinkedHashMap<String, PlayerResult>();
+    private final Set<String> resolvingAhead = new HashSet<String>();
+    // Ids whose segment prefix may still be prefetched (next two);
+    // read by the prefetch thread to cancel stale work on a swipe.
+    private volatile String[] prefetchWantedIds = new String[0];
+    private java.util.concurrent.ExecutorService prefetchPool;
+    private boolean frameRendered;
+    private final Runnable spinnerShow = new Runnable() {
+        @Override
+        public void run() {
+            if (player != null && spinner != null
+                    && player.getPlaybackState()
+                            == Player.STATE_BUFFERING) {
+                spinner.setVisibility(View.VISIBLE);
+            }
+        }
+    };
     private boolean userPaused;
     private boolean wasPlaying;
     private long resumePositionMs;
@@ -339,6 +363,11 @@ public final class ShortsActivity extends Activity {
     protected void onDestroy() {
         generation++; // stale async results are dropped
         commentsGeneration++;
+        prefetchWantedIds = new String[0];
+        if (prefetchPool != null) {
+            prefetchPool.shutdownNow();
+            prefetchPool = null;
+        }
         handler.removeCallbacksAndMessages(null);
         if (player != null) {
             player.pause();
@@ -402,15 +431,23 @@ public final class ShortsActivity extends Activity {
         lockedHeight = getSharedPreferences("lite", MODE_PRIVATE)
                 .getInt("shorts_quality_height", 0);
         applyShortsQuality();
-        // Deeper buffer + lower start threshold: Shorts must start
-        // instantly and never stutter mid-loop on a weak link.
+        // Start on the first half-second banked, keep loading until
+        // a minute is buffered (most Shorts whole, so the loop is
+        // already local), and let time win over the byte cap: the
+        // old size-first cap stopped loading early and every loop
+        // restart re-fetched over a slow first-byte link.
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15000, 50000, 1000, 2000)
-                .setTargetBufferBytes(32 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
+                .setBufferDurationsMs(15000, 60000, 500, 1200)
+                .setTargetBufferBytes(40 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
+        // Start Auto at the rung the prefetch banked (top rung at
+        // display size, lightest stream per height) instead of
+        // climbing from a low rung mid-Short; the meter still steps
+        // down if the link cannot hold it. A manual lock is bound
+        // by applyShortsQuality either way.
         DefaultBandwidthMeter bandwidthMeter = new DefaultBandwidthMeter.Builder(this)
-                .setInitialBitrateEstimate(6_000_000L)
+                .setInitialBitrateEstimate(10_000_000L)
                 .build();
         player = new ExoPlayer.Builder(this)
                 .setTrackSelector(trackSelector)
@@ -422,9 +459,19 @@ public final class ShortsActivity extends Activity {
         player.addListener(new Player.Listener() {
             @Override
             public void onPlaybackStateChanged(int state) {
-                if (spinner != null) {
-                    spinner.setVisibility(state == Player.STATE_BUFFERING
-                            ? View.VISIBLE : View.GONE);
+                if (spinner == null) {
+                    return;
+                }
+                if (state == Player.STATE_BUFFERING) {
+                    // Poster / last frame covers a short stall; only
+                    // a real wait earns a spinner, so brief segment
+                    // gaps never flash one over the video.
+                    handler.removeCallbacks(spinnerShow);
+                    handler.postDelayed(spinnerShow,
+                            frameRendered ? 900 : 650);
+                } else {
+                    handler.removeCallbacks(spinnerShow);
+                    spinner.setVisibility(View.GONE);
                 }
             }
 
@@ -453,6 +500,11 @@ public final class ShortsActivity extends Activity {
 
             @Override
             public void onRenderedFirstFrame() {
+                frameRendered = true;
+                handler.removeCallbacks(spinnerShow);
+                if (spinner != null) {
+                    spinner.setVisibility(View.GONE);
+                }
                 if (posterView != null) {
                     posterView.setVisibility(View.GONE);
                 }
@@ -594,6 +646,9 @@ public final class ShortsActivity extends Activity {
                 loadingMore = false;
                 int before = items.size();
                 append(page);
+                if (index >= 0) {
+                    prefetchAhead();
+                }
                 if (pendingNext) {
                     pendingNext = false;
                     if (index + 1 < items.size()) {
@@ -654,10 +709,13 @@ public final class ShortsActivity extends Activity {
         progressiveTried = false;
         lastResult = null;
         userPaused = false;
+        frameRendered = false;
         ShortsApi.Short item = current();
         errorBox.setVisibility(View.GONE);
         pausedView.setVisibility(View.GONE);
-        spinner.setVisibility(View.VISIBLE);
+        spinner.setVisibility(View.GONE);
+        handler.removeCallbacks(spinnerShow);
+        handler.postDelayed(spinnerShow, 650);
         progressBar.setProgress(0);
         posterView.setVisibility(View.VISIBLE);
         String poster = item.posterUrl.isEmpty()
@@ -670,14 +728,31 @@ public final class ShortsActivity extends Activity {
             History.add(this, item.item);
         }
         maybeLoadMore();
-        if (prefetchedResult != null && item.item.id.equals(prefetchedId)) {
-            PlayerResult result = prefetchedResult;
-            prefetchedResult = null;
-            prefetchedId = null;
-            applyResult(result, gen);
+        trimResolvedAhead();
+        PlayerResult ahead = resolvedAhead.get(item.item.id);
+        Diagnostics.log("Shorts show index=" + index
+                + " resolvedAhead=" + (ahead != null)
+                + " resolving=" + resolvingAhead.contains(item.item.id));
+        if (ahead != null) {
+            applyResult(ahead, gen);
+        } else if (resolvingAhead.contains(item.item.id)) {
+            // Its prefetch resolve is already in flight; that
+            // callback applies the result (or starts the ladder on
+            // failure) instead of firing a duplicate resolve.
         } else {
             startPlayback(0, gen);
         }
+        prefetchAhead();
+    }
+
+    /** Keep only the window around the current Short resolved. */
+    private void trimResolvedAhead() {
+        Set<String> keep = new HashSet<String>();
+        for (int i = Math.max(0, index - 2);
+                i < Math.min(items.size(), index + 5); i++) {
+            keep.add(items.get(i).item.id);
+        }
+        resolvedAhead.keySet().retainAll(keep);
     }
 
     private void startPlayback(final int attempt, final int gen) {
@@ -730,7 +805,7 @@ public final class ShortsActivity extends Activity {
         // Clamp a manual lock to the nearest rendition this Short
         // actually has before the source starts selecting tracks.
         applyShortsQuality();
-        HttpDataSource.Factory httpFactory = new SegmentHttpDataSource.Factory(result.clientUserAgent);
+        HttpDataSource.Factory httpFactory = new SegmentHttpDataSource.Factory(result.clientUserAgent, true);
         DashManifest manifest = DashBuilder.build(result);
         MediaSource source;
         if (manifest != null) {
@@ -751,11 +826,19 @@ public final class ShortsActivity extends Activity {
         }
         player.prepare();
         player.setPlayWhenReady(!userPaused);
-        prefetchNext();
+        prefetchAhead();
+        scheduleSegmentPrefetch(0);
     }
 
     private MediaSource progressiveSource(HttpDataSource.Factory httpFactory,
                                           PlayerResult result) {
+        StreamFormat best = chosenProgressive(result);
+        return new ProgressiveMediaSource.Factory(httpFactory)
+                .createMediaSource(MediaItem.fromUri(Uri.parse(best.url)));
+    }
+
+    /** The progressive rendition playback would pick (lock respected). */
+    private StreamFormat chosenProgressive(PlayerResult result) {
         StreamFormat best = null;
         if (lockedHeight > 0) {
             // Manual lock on the progressive path too: nearest
@@ -788,8 +871,7 @@ public final class ShortsActivity extends Activity {
                 }
             }
         }
-        return new ProgressiveMediaSource.Factory(httpFactory)
-                .createMediaSource(MediaItem.fromUri(Uri.parse(best.url)));
+        return best;
     }
 
     /** Quality identity of a rendition: its short side (1080 for 1080x1920). */
@@ -812,7 +894,7 @@ public final class ShortsActivity extends Activity {
         if (!progressiveTried && lastResult != null
                 && !lastResult.progressive.isEmpty()) {
             progressiveTried = true;
-            HttpDataSource.Factory httpFactory = new SegmentHttpDataSource.Factory(lastResult.clientUserAgent);
+            HttpDataSource.Factory httpFactory = new SegmentHttpDataSource.Factory(lastResult.clientUserAgent, true);
             player.setMediaSource(progressiveSource(httpFactory, lastResult));
             if (pendingSeekMs > 0) {
                 player.seekTo(pendingSeekMs);
@@ -827,6 +909,7 @@ public final class ShortsActivity extends Activity {
     }
 
     private void showError(String message) {
+        handler.removeCallbacks(spinnerShow);
         spinner.setVisibility(View.GONE);
         errorText.setText(message);
         errorBox.setVisibility(View.VISIBLE);
@@ -839,31 +922,231 @@ public final class ShortsActivity extends Activity {
     }
 
     /**
-     * Resolve the next Short's streams and overlay ahead of the swipe.
-     * URLs and text only — no second player, no decoder, no buffer.
+     * Resolve the next three Shorts ahead of the swipe: streams,
+     * overlay and poster, so landing on one is a source swap, not a
+     * cold resolve. Segment prefixes for the next two follow once
+     * the current Short has a buffer cushion (see below). No second
+     * player or decoder is ever created.
      */
-    private void prefetchNext() {
-        if (index + 1 >= items.size()) {
-            return;
-        }
-        final ShortsApi.Short next = items.get(index + 1);
-        ensureOverlay(next);
-        if (next.item.id.equals(prefetchedId)) {
-            return;
-        }
-        InnerTube.player(next.item.id, 0, new InnerTube.Callback<PlayerResult>() {
-            @Override
-            public void onResult(PlayerResult result) {
-                if (isFinishing() || isDestroyed()) { return; }
-                prefetchedId = next.item.id;
-                prefetchedResult = result;
+    private void prefetchAhead() {
+        List<String> wanted = new ArrayList<String>();
+        for (int offset = 1; offset <= 3; offset++) {
+            if (index + offset >= items.size()) {
+                break;
             }
+            final ShortsApi.Short item = items.get(index + offset);
+            final String id = item.item.id;
+            if (offset <= 2) {
+                wanted.add(id);
+            }
+            ensureOverlay(item);
+            String poster = item.posterUrl.isEmpty()
+                    ? item.item.thumbUrl() : item.posterUrl;
+            ThumbLoader.get(this).preload(poster, Ui.dp(this, 360));
+            if (resolvedAhead.containsKey(id)
+                    || resolvingAhead.contains(id)) {
+                continue;
+            }
+            resolvingAhead.add(id);
+            InnerTube.player(id, 0,
+                    new InnerTube.Callback<PlayerResult>() {
+                @Override
+                public void onResult(PlayerResult result) {
+                    resolvingAhead.remove(id);
+                    if (isFinishing() || isDestroyed()) { return; }
+                    resolvedAhead.put(id, result);
+                    trimResolvedAhead();
+                    ShortsApi.Short cur = current();
+                    if (cur != null && id.equals(cur.item.id)
+                            && lastResult == null) {
+                        // Swiped here while it was resolving; play
+                        // it now instead of resolving a second time.
+                        applyResult(result, generation);
+                        return;
+                    }
+                    scheduleSegmentPrefetch(0);
+                }
 
+                @Override
+                public void onError(String message) {
+                    resolvingAhead.remove(id);
+                    if (isFinishing() || isDestroyed()) { return; }
+                    ShortsApi.Short cur = current();
+                    if (cur != null && id.equals(cur.item.id)
+                            && lastResult == null) {
+                        // The ladder runs normally from here.
+                        startPlayback(0, generation);
+                    }
+                }
+            });
+        }
+        prefetchWantedIds = wanted.toArray(new String[0]);
+    }
+
+    private boolean segmentPrefetchPending;
+
+    /**
+     * Bank the first seconds of the next two Shorts in the segment
+     * cache, but only once the current Short is safely buffered —
+     * prefetch must never steal the link from what is playing.
+     * Retries for a few seconds while the cushion builds.
+     */
+    private void scheduleSegmentPrefetch(final int attempt) {
+        if (segmentPrefetchPending || isFinishing() || isDestroyed()) {
+            return;
+        }
+        segmentPrefetchPending = true;
+        handler.postDelayed(new Runnable() {
             @Override
-            public void onError(String message) {
-                // The ladder runs normally when the user arrives there.
+            public void run() {
+                segmentPrefetchPending = false;
+                if (player == null || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                long cushion = player.getBufferedPosition()
+                        - player.getCurrentPosition();
+                long duration = player.getDuration();
+                boolean banked = cushion >= 6000
+                        || (duration > 0 && player.getBufferedPosition()
+                                >= duration - 1000);
+                if (!banked && attempt < 8) {
+                    scheduleSegmentPrefetch(attempt + 1);
+                    return;
+                }
+                if (!banked) {
+                    return;
+                }
+                for (int offset = 1; offset <= 2; offset++) {
+                    if (index + offset >= items.size()) {
+                        break;
+                    }
+                    String id = items.get(index + offset).item.id;
+                    PlayerResult result = resolvedAhead.get(id);
+                    if (result != null) {
+                        enqueueSegmentPrefetch(id, result);
+                    }
+                }
+            }
+        }, 900);
+    }
+
+    private void enqueueSegmentPrefetch(final String id,
+                                        final PlayerResult result) {
+        if (prefetchPool == null) {
+            prefetchPool = java.util.concurrent.Executors
+                    .newSingleThreadExecutor();
+        }
+        prefetchPool.execute(new Runnable() {
+            @Override
+            public void run() {
+                SegmentHttpDataSource.CancelCheck cancel =
+                        new SegmentHttpDataSource.CancelCheck() {
+                    @Override
+                    public boolean cancelled() {
+                        // A swipe moved the window: this Short is
+                        // playing now or no longer next — stop and
+                        // let playback / the new next Shorts use
+                        // the link.
+                        for (String wanted : prefetchWantedIds) {
+                            if (wanted.equals(id)) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    }
+                };
+                if (cancel.cancelled()) {
+                    return;
+                }
+                long videoBytes = 0;
+                long audioBytes = 0;
+                StreamFormat video = prefetchVideoFormat(result);
+                if (video != null) {
+                    videoBytes = SegmentHttpDataSource.prefetchPrefix(
+                            video.url, result.clientUserAgent,
+                            prefixBytes(video, 512 * 1024,
+                                    6 * 1024 * 1024), cancel);
+                }
+                StreamFormat audio = prefetchAudioFormat(result);
+                if (audio != null && !cancel.cancelled()) {
+                    audioBytes = SegmentHttpDataSource.prefetchPrefix(
+                            audio.url, result.clientUserAgent,
+                            prefixBytes(audio, 128 * 1024,
+                                    640 * 1024), cancel);
+                }
+                if (videoBytes > 0 || audioBytes > 0) {
+                    Diagnostics.log("Shorts prefix banked id=" + id
+                            + " videoKB=" + (videoBytes / 1024)
+                            + " audioKB=" + (audioBytes / 1024));
+                }
             }
         });
+    }
+
+    /** First-seconds byte count for a format, index range included. */
+    private static long prefixBytes(StreamFormat format, long min,
+                                    long max) {
+        long bytes = format.bitrate > 0
+                ? format.bitrate / 8 * 7 : min;
+        if (format.indexEnd > 0) {
+            bytes = Math.max(bytes, format.indexEnd + 1 + 128 * 1024);
+        }
+        return Math.max(min, Math.min(max, bytes));
+    }
+
+    /**
+     * The video rendition playback will start on: the manual lock's
+     * nearest rung, else the highest rung at display size — always
+     * the lightest stream of that height (DashBuilder ladder).
+     */
+    private StreamFormat prefetchVideoFormat(PlayerResult result) {
+        List<StreamFormat> ladder = DashBuilder.videoLadder(result);
+        if (ladder.isEmpty()) {
+            return result.progressive.isEmpty()
+                    ? null : chosenProgressive(result);
+        }
+        if (lockedHeight > 0) {
+            StreamFormat best = null;
+            int bestDiff = Integer.MAX_VALUE;
+            for (StreamFormat f : ladder) {
+                int diff = Math.abs(shortSide(f) - lockedHeight);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    best = f;
+                }
+            }
+            return best;
+        }
+        android.util.DisplayMetrics metrics =
+                getResources().getDisplayMetrics();
+        int displayShort = Math.min(metrics.widthPixels,
+                metrics.heightPixels);
+        for (StreamFormat f : ladder) {
+            if (shortSide(f) <= displayShort) {
+                return f;
+            }
+        }
+        return ladder.get(ladder.size() - 1);
+    }
+
+    /** Default audio track's top rendition, as playback picks it. */
+    private StreamFormat prefetchAudioFormat(PlayerResult result) {
+        StreamFormat fallback = null;
+        for (List<StreamFormat> track
+                : DashBuilder.audioTracks(result).values()) {
+            if (track.isEmpty()) {
+                continue;
+            }
+            if (fallback == null) {
+                fallback = track.get(0);
+            }
+            for (StreamFormat f : track) {
+                if (f.audioIsDefault) {
+                    return track.get(0);
+                }
+            }
+        }
+        return fallback;
     }
 
     private void ensureOverlay(final ShortsApi.Short item) {
@@ -3877,7 +4160,7 @@ public final class ShortsActivity extends Activity {
         long position = Math.max(0, player.getCurrentPosition());
         HttpDataSource.Factory httpFactory =
                 new SegmentHttpDataSource.Factory(
-                        lastResult.clientUserAgent);
+                        lastResult.clientUserAgent, true);
         player.setMediaSource(progressiveSource(httpFactory, lastResult));
         player.seekTo(position);
         player.prepare();

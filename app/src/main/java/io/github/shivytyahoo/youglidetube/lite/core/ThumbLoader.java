@@ -221,6 +221,35 @@ public final class ThumbLoader {
         }
     }
 
+    /**
+     * Warm the memory/disk cache for {@code url} without a view, so
+     * the next Short's poster is already on screen the instant the
+     * swipe lands instead of fading in over black.
+     */
+    public void preload(final String url, int targetWidthPx) {
+        if (url == null || url.trim().isEmpty()) {
+            return;
+        }
+        int width = effectiveWidth(targetWidthPx);
+        String key = url + "@" + width;
+        if (memory.get(key) != null) {
+            return;
+        }
+        Task task;
+        synchronized (inFlight) {
+            if (inFlight.containsKey(key)) {
+                return;
+            }
+            task = new Task(key, url, width);
+            inFlight.put(key, task);
+        }
+        try {
+            pool.execute(task);
+        } catch (Exception e) {
+            forget(task);
+        }
+    }
+
     /** Cancel any pending delivery to this view (recycled/gone). */
     public void cancel(ImageView view) {
         if (view == null) {
