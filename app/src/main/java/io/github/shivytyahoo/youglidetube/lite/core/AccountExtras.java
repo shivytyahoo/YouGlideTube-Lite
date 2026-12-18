@@ -691,6 +691,10 @@ public final class AccountExtras {
                                 + " viewModels="
                                 + countKey(root, "notificationViewModel", 0));
                         if (page.notices.isEmpty()
+                                && countKey(root, "notificationRenderer", 0)
+                                        + countKey(root,
+                                                "notificationViewModel", 0)
+                                        == 0
                                 && continuation == null
                                 && paths.length > 1
                                 && !path.equals(paths[paths.length - 1])) {
@@ -835,9 +839,11 @@ public final class AccountExtras {
                 Notice notice = noticeFrom(renderer);
                 if (notice == null) {
                     census[1]++;
-                } else if (dismissed.contains(notice.id)) {
-                    census[2]++;
                 } else {
+                    if (dismissed.contains(notice.id)) {
+                        census[2]++;
+                        notice.read = true;
+                    }
                     // Same id twice in one page (generic/shared id
                     // fields): keep both, suffix the duplicate,
                     // instead of silently dropping every item.
