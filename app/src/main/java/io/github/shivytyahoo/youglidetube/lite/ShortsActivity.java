@@ -810,6 +810,7 @@ public final class ShortsActivity extends Activity {
         MediaSource source;
         if (manifest != null) {
             source = new DashMediaSource.Factory(httpFactory)
+                            .setLoadErrorHandlingPolicy(new io.github.shivytyahoo.youglidetube.lite.core.FastFailLoadErrorPolicy())
                     .createMediaSource(manifest,
                             MediaItem.fromUri(Uri.parse("lite://shorts/" + item.item.id)));
         } else if (!result.progressive.isEmpty()) {
