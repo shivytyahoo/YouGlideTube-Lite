@@ -884,6 +884,11 @@ public final class WatchActivity extends Activity
             errorBox.setVisibility(View.GONE);
         }
         final String requestedId = videoId;
+        if (attempt == 0) {
+            // Comments warm in parallel with the player resolve, so
+            // the preview card and sheet open instantly.
+            InnerTube.prefetchComments(videoId);
+        }
         InnerTube.player(videoId, attempt, new InnerTube.Callback<PlayerResult>() {
             @Override
             public void onResult(PlayerResult result) {
