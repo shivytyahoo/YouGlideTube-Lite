@@ -1,0 +1,20 @@
+# Signing keys — never commit
+keystore/
+*.keystore
+*.jks
+
+# Build outputs
+build/
+*.apk
+*.idsig
+*.aab
+
+# Downloaded libraries (build.sh fetches them)
+libs/
+
+# Local / editor
+.gradle/
+.idea/
+*.iml
+local.properties
+.DS_Store

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Declares YouGlideTube Lite as a media app for Android Auto /
+     Automotive. Referenced by the com.google.android.gms.car.application
+     meta-data in the manifest (see HOOKS-search-auto.md). "media" is the
+     only capability: browse + audio transport, no navigation surface. -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>

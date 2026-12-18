@@ -1,0 +1,203 @@
+package io.github.shivytyahoo.youglidetube.lite.core;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Plain data holders shared by the network, UI and player layers. */
+public final class Models {
+
+    private Models() {
+    }
+
+    public static final class VideoItem {
+        public String id;
+        public String title;
+        public String channel;
+        public String channelId = "";
+        public String channelAvatarUrl = "";
+        /** Pre-formatted second line, e.g. "1.2M views - 3 days ago". */
+        public String meta;
+        /** Duration badge text, e.g. "12:34". May be empty. */
+        public String duration;
+        /** Continue-watching progress (history entries only). */
+        public long positionMs;
+        public long durationMs;
+        /** AI-generated/altered-content label hook ("" = none known). */
+        public String aiLabel = "";
+
+        public VideoItem(String id, String title, String channel, String meta, String duration) {
+            // Never null: adapters/history key on id everywhere.
+            this.id = id == null ? "" : id.trim();
+            this.title = title == null ? "" : title;
+            this.channel = channel == null ? "" : channel;
+            this.meta = meta == null ? "" : meta;
+            this.duration = duration == null ? "" : duration;
+        }
+
+        public String thumbUrl() {
+            return id == null || id.isEmpty() ? ""
+                    : "https://i.ytimg.com/vi/" + id + "/hq720.jpg";
+        }
+
+        public boolean hasAiLabel() {
+            return aiLabel != null && !aiLabel.isEmpty();
+        }
+    }
+
+    /** One page of videos plus the token for the next page, if any. */
+    public static final class Page {
+        public final List<VideoItem> videos = new ArrayList<VideoItem>();
+        public String continuation;
+        /** Watch-page extras, filled only by the up-next request. */
+        public WatchMeta meta;
+    }
+
+    /** Description-side facts for the watch page, from the next response. */
+    public static final class WatchMeta {
+        public String viewsText = "";
+        public String dateText = "";
+        public String likeText = "";
+        public String description = "";
+        public String channelId = "";
+        public String channelAvatarUrl = "";
+        public String subscriberText = "";
+    }
+
+    /** Channel header facts for the channel screen. */
+    public static final class ChannelInfo {
+        public String id = "";
+        public String name = "";
+        public String avatarUrl = "";
+        public String handle = "";
+        public String subscriberText = "";
+        public String videoCountText = "";
+        public String description = "";
+    }
+
+    /** One comment under a video. */
+    public static final class CommentItem {
+        public String author = "";
+        public String avatarUrl = "";
+        public String channelId = "";
+        public String timeText = "";
+        public String text = "";
+        public String likeCountText = "";
+        public String replyCountText = "";
+        public String pinnedText = "";
+        public boolean isCreator;
+        public boolean isVerified;
+        /** Continuation that loads this comment's replies thread. */
+        public String repliesToken = "";
+        public boolean isReply;
+        /** Session vote state: 1 liked, -1 disliked, 0 neither. */
+        public int voteState;
+        public long likeDelta;
+        public String commentId = "";
+        public boolean isOwn;
+        // Write tokens from the engagement toolbar surface payload,
+        // carried on the row itself (main-app shape: no matching).
+        public String likeEndpointJson = "";
+        public String unlikeEndpointJson = "";
+        public String dislikeEndpointJson = "";
+        public String undislikeEndpointJson = "";
+        public String deleteEndpointJson = "";
+        public String createReplyParams = "";
+        public String updateCommentParams = "";
+        public String updateReplyParams = "";
+    }
+
+    /** One page of comments plus the token for the next page, if any. */
+    public static final class CommentsPage {
+        public final List<CommentItem> comments = new ArrayList<CommentItem>();
+        public String continuation;
+        public String countText = "";
+        public boolean disabled;
+        /** Sort menu continuations in menu order (Top, Newest). */
+        public final List<String> sortTokens = new ArrayList<String>();
+    }
+
+    /** Channel screen payload: header plus one page of its videos. */
+    public static final class ChannelPage {
+        public final ChannelInfo info = new ChannelInfo();
+        public final Page page = new Page();
+    }
+
+    /** One subtitle track offered by the player response. */
+    public static final class CaptionTrack {
+        public String baseUrl;
+        public String languageCode;
+        public String name;
+        public boolean autoGenerated;
+    }
+
+    /** One timed subtitle line. */
+    public static final class Cue {
+        public long startMs;
+        public long endMs;
+        public String text;
+    }
+
+    /** One adaptive or progressive stream format from the player response. */
+    public static final class StreamFormat {
+        public int itag;
+        public String url;
+        public String mimeType;      // e.g. video/mp4; codecs="avc1.640028"
+        public String containerMime; // e.g. video/mp4
+        public String codec;         // e.g. avc1.640028
+        public int width;
+        public int height;
+        public int fps;
+        public long bitrate;
+        public long initStart = -1;
+        public long initEnd = -1;
+        public long indexStart = -1;
+        public long indexEnd = -1;
+        public long approxDurationMs;
+        public int audioSampleRate;
+        public int audioChannels;
+        public boolean hasVideo;
+        public boolean hasAudio;
+        public long contentLength;
+        public String clientName;
+        public String clientUserAgent;
+        /** Audio language identity, e.g. id "hi.3", label "Hindi". */
+        public String audioTrackId;
+        public String audioLabel;
+        public boolean audioIsDefault;
+        /** Same itag from other clients, for HTTP 403 download fallback. */
+        public final List<StreamFormat> alternates = new ArrayList<StreamFormat>();
+
+        /** Language code of this audio track, e.g. "hi" from "hi.3". */
+        public String audioLanguage() {
+            if (audioTrackId == null) {
+                return null;
+            }
+            int dot = audioTrackId.indexOf('.');
+            return dot > 0 ? audioTrackId.substring(0, dot) : audioTrackId;
+        }
+
+        public boolean canDash() {
+            return url != null && codec != null && bitrate > 0
+                    && initStart >= 0 && initEnd > initStart
+                    && indexStart >= 0 && indexEnd > indexStart;
+        }
+    }
+
+    /** Everything the watch page needs from one player response. */
+    public static final class PlayerResult {
+        public String videoId;
+        public String title;
+        public String author;
+        public String channelId;
+        public String description;
+        public String viewCount;
+        public long durationMs;
+        public String playbackStatsUrl;
+        public String watchtimeStatsUrl;
+        public String clientName;
+        public String clientUserAgent;
+        public final List<StreamFormat> adaptive = new ArrayList<StreamFormat>();
+        public final List<StreamFormat> progressive = new ArrayList<StreamFormat>();
+        public final List<CaptionTrack> captions = new ArrayList<CaptionTrack>();
+    }
+}
