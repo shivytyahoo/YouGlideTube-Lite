@@ -293,12 +293,6 @@ that file, because updates must be signed with the same key.
 - [Media3 ExoPlayer](https://github.com/androidx/media) — the one
   library family used, as the playback engine.
 
-## AI disclosure
-
-This project is developed with substantial AI assistance, directed,
-reviewed and device-tested by the developer. The disclosure is made
-openly, the same as in the main YouGlideTube project.
-
 ## License
 
 GNU General Public License v3.0 — see [LICENSE](LICENSE).
