@@ -514,6 +514,23 @@ public final class InnerTube {
             Executors.newCachedThreadPool();
     private static final long COMMENTS_TTL_MS = 10 * 60 * 1000L;
 
+    /** Synchronous first-page peek for instant preview paint. */
+    public static CommentsPage cachedComments(String videoId) {
+        if (videoId == null) {
+            return null;
+        }
+        synchronized (COMMENTS_CACHE) {
+            CommentsPage cached = COMMENTS_CACHE.get(videoId);
+            Long at = COMMENTS_CACHE_AT.get(videoId);
+            if (cached != null && at != null
+                    && System.currentTimeMillis() - at
+                            < COMMENTS_TTL_MS) {
+                return cached;
+            }
+        }
+        return null;
+    }
+
     /** Warm the first comments page in parallel with playback. */
     public static void prefetchComments(final String videoId) {
         if (videoId == null || videoId.isEmpty()) {
