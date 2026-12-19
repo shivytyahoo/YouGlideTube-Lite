@@ -742,6 +742,31 @@ public final class ChannelActivity extends Activity {
         loadTabPage(tab, null, false);
     }
 
+    /**
+     * Warm the first comments page of the top visible posts while
+     * the list is on screen, so the sheet opens instantly (same
+     * method as video comments). Capped so a long list never floods
+     * the network; deeper posts load on tap and then cache.
+     */
+    private void prefetchPostComments(
+            java.util.List<io.github.shivytyahoo.youglidetube.lite
+                    .core.DiscoveryApi.Post> posts) {
+        int warmed = 0;
+        for (io.github.shivytyahoo.youglidetube.lite.core
+                .DiscoveryApi.Post post : posts) {
+            if (warmed >= 5) {
+                break;
+            }
+            if (post.commentEndpointParams == null
+                    || post.commentEndpointParams.isEmpty()) {
+                continue;
+            }
+            io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi
+                    .prefetchPostComments(post);
+            warmed++;
+        }
+    }
+
     private void loadCommunity(final String token, final boolean append) {
         final int gen = append ? tabGen : tabGen;
         if (!append) {
@@ -783,6 +808,7 @@ public final class ChannelActivity extends Activity {
                                         : page.posts) {
                                     communityBox.addView(postCard(post));
                                 }
+                                prefetchPostComments(page.posts);
                                 if (communityContinuation != null) {
                                     final Button more = Ui.button(
                                             ChannelActivity.this,
@@ -1942,7 +1968,18 @@ public final class ChannelActivity extends Activity {
                         .youglidetube.lite.core.Models.CommentItem>());
         postCommentsTitle.setText(post.commentText.isEmpty()
                 ? "Comments" : "Comments  " + post.commentText);
-        postCommentsStatus.setText("Loading comments...");
+        io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi
+                .PostCommentsPage cached = io.github.shivytyahoo
+                .youglidetube.lite.core.DiscoveryApi
+                .cachedPostComments(post.id);
+        if (cached != null) {
+            postCommentsAdapter.setItems(cached.page.comments);
+            postCommentsStatus.setText(
+                    cached.page.comments.isEmpty()
+                            ? "No comments yet." : "");
+        } else {
+            postCommentsStatus.setText("Loading comments...");
+        }
         postSheet.setVisibility(View.VISIBLE);
         Ui.fadeIn(postSheet);
         if (tv) {
@@ -2126,6 +2163,10 @@ public final class ChannelActivity extends Activity {
                                         ownPostCommentItem(text, false));
                                 postCommentsStatus.setText("");
                                 postCommentsList.setSelection(0);
+                                io.github.shivytyahoo.youglidetube
+                                        .lite.core.DiscoveryApi
+                                        .invalidatePostComments(
+                                                activePost.id);
                                 loadPostComments(null, false);
                             }
 
