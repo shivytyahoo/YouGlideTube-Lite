@@ -1600,11 +1600,11 @@ public final class ChannelActivity extends Activity {
         return row;
     }
 
-    private void refreshPostCard(
+    private View refreshPostCard(
             io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi.Post post,
             View oldCard) {
         if (oldCard == null || oldCard.getParent() == null) {
-            return;
+            return oldCard;
         }
         ViewGroup parent = (ViewGroup) oldCard.getParent();
         int at = parent.indexOfChild(oldCard);
@@ -1616,6 +1616,7 @@ public final class ChannelActivity extends Activity {
         if (hadFocus && tv) {
             fresh.requestFocus();
         }
+        return fresh;
     }
 
     private void votePost(
@@ -1728,19 +1729,85 @@ public final class ChannelActivity extends Activity {
                 .PollChoice c : post.poll) {
             c.selected = c == choice;
         }
-        refreshPostCard(post, card);
+        final View rebuilt = refreshPostCard(post, card);
         io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
                 .performCommentAction(this, choice.voteEndpointJson,
                         new InnerTube.Callback<Boolean>() {
                             @Override
                             public void onResult(Boolean ok) {
                                 toast("Vote counted.");
+                                // Percentages only ride the signed-in
+                                // post list after voting; pull the
+                                // fresh numbers into this card.
+                                refreshPollResults(post, rebuilt);
                             }
 
                             @Override
                             public void onError(String message) {
                                 toast(message);
                                 loadCommunity(null, false);
+                            }
+                        });
+    }
+
+    /** Merge fresh poll ratios/total (and like state) into a card. */
+    private void refreshPollResults(
+            final io.github.shivytyahoo.youglidetube.lite.core
+                    .DiscoveryApi.Post post, final View card) {
+        io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi
+                .communityPosts(channelId, null,
+                        new io.github.shivytyahoo.youglidetube.lite.core
+                                .DiscoveryApi.Callback<io.github
+                                .shivytyahoo.youglidetube.lite.core
+                                .DiscoveryApi.PostsPage>() {
+                            @Override
+                            public void onResult(io.github.shivytyahoo
+                                    .youglidetube.lite.core.DiscoveryApi
+                                    .PostsPage page) {
+                                for (io.github.shivytyahoo
+                                        .youglidetube.lite.core
+                                        .DiscoveryApi.Post fresh
+                                        : page.posts) {
+                                    if (!post.id.equals(fresh.id)) {
+                                        continue;
+                                    }
+                                    post.pollTotalText =
+                                            fresh.pollTotalText;
+                                    post.likeText = fresh.likeText;
+                                    post.isLiked = fresh.isLiked;
+                                    post.isDisliked = fresh.isDisliked;
+                                    for (int i = 0; i < post.poll.size()
+                                            && i < fresh.poll.size();
+                                            i++) {
+                                        io.github.shivytyahoo
+                                                .youglidetube.lite.core
+                                                .DiscoveryApi.PollChoice
+                                                mine = post.poll.get(i);
+                                        io.github.shivytyahoo
+                                                .youglidetube.lite.core
+                                                .DiscoveryApi.PollChoice
+                                                theirs =
+                                                fresh.poll.get(i);
+                                        mine.voteRatio =
+                                                theirs.voteRatio;
+                                        mine.voteText = theirs.voteText;
+                                        mine.selected = theirs.selected;
+                                        if (!theirs.voteEndpointJson
+                                                .isEmpty()) {
+                                            mine.voteEndpointJson =
+                                                    theirs
+                                                    .voteEndpointJson;
+                                        }
+                                    }
+                                    refreshPostCard(post, card);
+                                    return;
+                                }
+                            }
+
+                            @Override
+                            public void onError(String message) {
+                                // Vote already counted; percentages
+                                // show on next Posts open.
                             }
                         });
     }
