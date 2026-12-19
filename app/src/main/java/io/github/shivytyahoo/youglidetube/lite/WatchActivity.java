@@ -217,6 +217,7 @@ public final class WatchActivity extends Activity
     private boolean sortReplacePending;
     private final Button[] commentSortChips = new Button[4];
     private boolean commentsLoading;
+    private int commentsGeneration;
     private boolean commentsLoaded;
     private boolean commentsLoadFailed;
     private String commentsPreviewCount = "";
@@ -885,9 +886,15 @@ public final class WatchActivity extends Activity
         }
         final String requestedId = videoId;
         if (attempt == 0) {
-            // Comments warm in parallel with the player resolve, so
-            // the preview card and sheet open instantly.
-            InnerTube.prefetchComments(videoId);
+            // Comments load in parallel with the player resolve AND
+            // paint the preview card when they land. The old empty
+            // prefetch callback warmed the cache but never told the
+            // preview, so after an in-place video switch the card
+            // sat on "Loading comments..." forever.
+            if (!commentsLoaded && !commentsLoading
+                    && !commentsLoadFailed) {
+                loadComments(null);
+            }
         }
         InnerTube.player(videoId, attempt, new InnerTube.Callback<PlayerResult>() {
             @Override
@@ -1548,6 +1555,7 @@ public final class WatchActivity extends Activity
         // Comments belong to the old video: drop them wholesale.
         commentsLoaded = false;
         commentsLoading = false;
+        commentsGeneration++;
         commentsLoadFailed = false;
         commentsContinuation = null;
         commentSortTokens.clear();
@@ -1568,6 +1576,7 @@ public final class WatchActivity extends Activity
         }
         refreshCommentSortChips();
         refreshCommentsPreview();
+        loadComments(null);
         // Up Next belongs to the old video too; reload below.
         if (upNextAdapter != null) {
             upNextAdapter.setItems(new ArrayList<VideoItem>());
@@ -1745,6 +1754,7 @@ public final class WatchActivity extends Activity
         initEngagementState();
         commentsLoaded = false;
         commentsLoading = false;
+        commentsGeneration++;
         commentsContinuation = null;
         commentSortTokens.clear();
         commentsPreviewCount = "";
@@ -1762,6 +1772,7 @@ public final class WatchActivity extends Activity
         applyMetaToViews();
         refreshEngagementChips();
         refreshCommentsPreview();
+        loadComments(null);
         updateLiveBadge();
         startPlayback(0, true);
         runDeferredLoads();
@@ -6109,7 +6120,11 @@ public final class WatchActivity extends Activity
     }
 
     private void loadComments(final String token) {
+        if (token == null && commentsLoading) {
+            return;
+        }
         commentsLoading = true;
+        final int generation = commentsGeneration;
         if (token == null) {
             commentsLoadFailed = false;
         }
@@ -6127,6 +6142,7 @@ public final class WatchActivity extends Activity
             @Override
             public void onResult(CommentsPage page) {
                 if (isFinishing() || isDestroyed()
+                        || generation != commentsGeneration
                         || !requestedId.equals(videoId)) { return; }
                 commentsLoading = false;
                 if (commentsSpinner != null) {
@@ -6153,20 +6169,7 @@ public final class WatchActivity extends Activity
                     return;
                 }
                 if (token == null) {
-                    commentsPreviewCount = page.countText.isEmpty()
-                            ? "" : page.countText
-                                    .replace(" Comments", "");
-                    if (!page.comments.isEmpty()) {
-                        CommentItem top = page.comments.get(0);
-                        commentsPreviewBody = top.text;
-                        commentsPreviewAuthor = top.author;
-                        commentsPreviewAvatarUrl = top.avatarUrl == null
-                                ? "" : top.avatarUrl;
-                    } else {
-                        commentsPreviewBody = "No comments yet.";
-                        commentsPreviewAuthor = "";
-                        commentsPreviewAvatarUrl = "";
-                    }
+                    applyFirstCommentsPage(page);
                     refreshCommentsPreview();
                 }
                 if (token == null || sortReplacePending) {
@@ -6184,6 +6187,8 @@ public final class WatchActivity extends Activity
 
             @Override
             public void onError(String message) {
+                if (generation != commentsGeneration
+                        || !requestedId.equals(videoId)) { return; }
                 commentsLoading = false;
                 if (token == null) {
                     commentsLoadFailed = true;
@@ -6202,6 +6207,38 @@ public final class WatchActivity extends Activity
                 }
             }
         });
+    }
+
+    /** Store a first comments page into preview + sheet state. */
+    private void applyFirstCommentsPage(CommentsPage page) {
+        commentsLoaded = true;
+        commentsContinuation = page.continuation;
+        if (!page.sortTokens.isEmpty()) {
+            commentSortTokens.clear();
+            commentSortTokens.addAll(page.sortTokens);
+        }
+        if (page.disabled) {
+            commentsPreviewBody =
+                    "Comments are turned off for this video.";
+            return;
+        }
+        commentsPreviewCount = page.countText.isEmpty()
+                ? "" : page.countText.replace(" Comments", "");
+        if (!page.comments.isEmpty()) {
+            CommentItem top = page.comments.get(0);
+            commentsPreviewBody = top.text;
+            commentsPreviewAuthor = top.author;
+            commentsPreviewAvatarUrl = top.avatarUrl == null
+                    ? "" : top.avatarUrl;
+        } else {
+            commentsPreviewBody = "No comments yet.";
+            commentsPreviewAuthor = "";
+            commentsPreviewAvatarUrl = "";
+        }
+        if (commentsAdapter != null) {
+            commentsAdapter.setItems(page.comments);
+            commentsAdapter.applyFilter(commentSort, commentsTimedOnly);
+        }
     }
 
     private final class CommentsAdapter extends BaseAdapter {
@@ -7263,6 +7300,16 @@ public final class WatchActivity extends Activity
     private void refreshCommentsPreview() {
         if (commentsPreviewTitle == null || commentsPreviewText == null) {
             return;
+        }
+        if (!commentsLoaded && commentsPreviewBody.isEmpty()
+                && videoId != null) {
+            // Prefetch may have finished before this card was built
+            // or refreshed: paint from cache synchronously instead
+            // of waiting for a callback that already fired.
+            CommentsPage cached = InnerTube.cachedComments(videoId);
+            if (cached != null) {
+                applyFirstCommentsPage(cached);
+            }
         }
         commentsPreviewTitle.setText(commentsPreviewCount.isEmpty()
                 ? "Comments"
@@ -9080,6 +9127,7 @@ public final class WatchActivity extends Activity
             restorePipUi();
         }
         adoptServiceVideo();
+        refreshCommentsPreview();
         updatePipParams();
         syncOverlayPlaying();
         handler.removeCallbacks(progressTick);
