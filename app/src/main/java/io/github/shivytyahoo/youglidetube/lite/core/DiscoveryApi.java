@@ -997,10 +997,97 @@ public final class DiscoveryApi {
      * The old code never followed it, so the sheet always showed
      * "No comments yet" even on posts with hundreds of comments.
      */
+    // First-page post-comments cache + in-flight dedupe, same method
+    // as video comments: the fetch is a two-hop chain (FEpost_detail
+    // placeholder token, then the comment page), so the sheet must
+    // open from a page prefetched while the Posts list was on screen
+    // instead of paying both hops after the tap. Dedicated pool so
+    // prefetches never queue behind feed work (or the sheet itself).
+    private static final Map<String, PostCommentsPage>
+            POST_COMMENTS_CACHE =
+            new LinkedHashMap<String, PostCommentsPage>();
+    private static final Map<String, Long> POST_COMMENTS_CACHE_AT =
+            new LinkedHashMap<String, Long>();
+    private static final Map<String,
+            List<Callback<PostCommentsPage>>>
+            POST_COMMENTS_IN_FLIGHT =
+            new LinkedHashMap<String,
+                    List<Callback<PostCommentsPage>>>();
+    private static final ExecutorService POST_COMMENTS_POOL =
+            Executors.newFixedThreadPool(4);
+    private static final long POST_COMMENTS_TTL_MS = 10 * 60 * 1000L;
+    private static final int POST_COMMENTS_CACHE_MAX = 12;
+
+    /** Synchronous first-page peek for instant sheet paint. */
+    public static PostCommentsPage cachedPostComments(String postId) {
+        if (postId == null) {
+            return null;
+        }
+        synchronized (POST_COMMENTS_CACHE) {
+            PostCommentsPage cached = POST_COMMENTS_CACHE.get(postId);
+            Long at = POST_COMMENTS_CACHE_AT.get(postId);
+            if (cached != null && at != null
+                    && System.currentTimeMillis() - at
+                            < POST_COMMENTS_TTL_MS) {
+                return cached;
+            }
+        }
+        return null;
+    }
+
+    /** Drop a post's cached page (after posting, so reload is fresh). */
+    public static void invalidatePostComments(String postId) {
+        if (postId == null) {
+            return;
+        }
+        synchronized (POST_COMMENTS_CACHE) {
+            POST_COMMENTS_CACHE.remove(postId);
+            POST_COMMENTS_CACHE_AT.remove(postId);
+        }
+    }
+
+    /** Warm a post's first comments page while the list is shown. */
+    public static void prefetchPostComments(Post post) {
+        if (post == null || post.id == null || post.id.isEmpty()) {
+            return;
+        }
+        postComments(post, null, new Callback<PostCommentsPage>() {
+            @Override
+            public void onResult(PostCommentsPage page) {
+            }
+
+            @Override
+            public void onError(String message) {
+            }
+        });
+    }
+
     public static void postComments(final Post post,
                                     final String continuation,
                                     final Callback<PostCommentsPage> cb) {
-        POOL.execute(new Runnable() {
+        final String postId = post == null ? null : post.id;
+        if (continuation == null && postId != null) {
+            synchronized (POST_COMMENTS_CACHE) {
+                PostCommentsPage cached = cachedPostComments(postId);
+                if (cached != null) {
+                    Diagnostics.log("Post comments cache hit post="
+                            + postId);
+                    deliver(cb, cached);
+                    return;
+                }
+                List<Callback<PostCommentsPage>> waiters =
+                        POST_COMMENTS_IN_FLIGHT.get(postId);
+                if (waiters != null) {
+                    waiters.add(cb);
+                    return;
+                }
+                waiters = new ArrayList<Callback<PostCommentsPage>>();
+                waiters.add(cb);
+                POST_COMMENTS_IN_FLIGHT.put(postId, waiters);
+            }
+        }
+        final long startedMs = System.currentTimeMillis();
+        POST_COMMENTS_POOL.execute(new Runnable() {
             @Override
             public void run() {
                 try {
@@ -1011,12 +1098,57 @@ public final class DiscoveryApi {
                             + " createParams="
                             + result.createCandidates.size()
                             + " continuation="
-                            + (result.page.continuation != null));
-                    deliver(cb, result);
+                            + (result.page.continuation != null)
+                            + " loaded in "
+                            + (System.currentTimeMillis() - startedMs)
+                            + "ms");
+                    if (continuation == null && postId != null) {
+                        List<Callback<PostCommentsPage>> waiters;
+                        synchronized (POST_COMMENTS_CACHE) {
+                            POST_COMMENTS_CACHE.put(postId, result);
+                            POST_COMMENTS_CACHE_AT.put(postId,
+                                    System.currentTimeMillis());
+                            while (POST_COMMENTS_CACHE.size()
+                                    > POST_COMMENTS_CACHE_MAX) {
+                                String eldest = POST_COMMENTS_CACHE
+                                        .keySet().iterator().next();
+                                POST_COMMENTS_CACHE.remove(eldest);
+                                POST_COMMENTS_CACHE_AT.remove(eldest);
+                            }
+                            waiters = POST_COMMENTS_IN_FLIGHT
+                                    .remove(postId);
+                        }
+                        if (waiters != null) {
+                            for (Callback<PostCommentsPage> waiter
+                                    : waiters) {
+                                deliver(waiter, result);
+                            }
+                        } else {
+                            deliver(cb, result);
+                        }
+                    } else {
+                        deliver(cb, result);
+                    }
                 } catch (Exception e) {
                     Diagnostics.log("Post comments failed: "
                             + e.getMessage());
-                    deliverError(cb, e);
+                    if (continuation == null && postId != null) {
+                        List<Callback<PostCommentsPage>> waiters;
+                        synchronized (POST_COMMENTS_CACHE) {
+                            waiters = POST_COMMENTS_IN_FLIGHT
+                                    .remove(postId);
+                        }
+                        if (waiters != null) {
+                            for (Callback<PostCommentsPage> waiter
+                                    : waiters) {
+                                deliverError(waiter, e);
+                            }
+                        } else {
+                            deliverError(cb, e);
+                        }
+                    } else {
+                        deliverError(cb, e);
+                    }
                 }
             }
         });
