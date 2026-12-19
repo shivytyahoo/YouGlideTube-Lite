@@ -985,9 +985,17 @@ public final class DiscoveryApi {
 
     /**
      * A post's comments (main-app method): browse FEpost_detail with
-     * the reply button's params (or /post/<id>), signed-in when a
-     * cookie session exists so composer/vote/reply tokens ride along.
-     * An empty first page with a continuation is followed once.
+     * the reply button's params, signed-in when a cookie session
+     * exists so composer/vote/reply tokens ride along.
+     *
+     * Live-probed 2026-12-19: the FEpost_detail answer carries NO
+     * comments at all — only the post plus a comments-section
+     * (targetId "comments-section", sectionIdentifier
+     * "comment-item-section") holding one continuationItemRenderer.
+     * The actual comment page comes from following that token on the
+     * browse route (the next route answers empty for post tokens).
+     * The old code never followed it, so the sheet always showed
+     * "No comments yet" even on posts with hundreds of comments.
      */
     public static void postComments(final Post post,
                                     final String continuation,
@@ -998,20 +1006,6 @@ public final class DiscoveryApi {
                 try {
                     PostCommentsPage result =
                             postCommentsSync(post, continuation);
-                    if (continuation == null
-                            && result.page.comments.isEmpty()
-                            && result.page.continuation != null) {
-                        PostCommentsPage next = postCommentsSync(
-                                post, result.page.continuation);
-                        if (next.createCandidates.isEmpty()) {
-                            next.createCandidates.addAll(
-                                    result.createCandidates);
-                        }
-                        if (next.page.countText.isEmpty()) {
-                            next.page.countText = result.page.countText;
-                        }
-                        result = next;
-                    }
                     Diagnostics.log("Post comments: items="
                             + result.page.comments.size()
                             + " createParams="
@@ -1020,6 +1014,8 @@ public final class DiscoveryApi {
                             + (result.page.continuation != null));
                     deliver(cb, result);
                 } catch (Exception e) {
+                    Diagnostics.log("Post comments failed: "
+                            + e.getMessage());
                     deliverError(cb, e);
                 }
             }
@@ -1046,7 +1042,78 @@ public final class DiscoveryApi {
         AccountExtras.CommentSession session =
                 AccountExtras.parseCommentSession(root);
         result.createCandidates.addAll(session.createCandidates);
+        // First page: follow the comments-section placeholder token
+        // (and one more hop if that answer is still an empty shell).
+        String token = result.page.continuation;
+        if (token == null) {
+            token = commentsSectionToken(root, 0);
+        }
+        int hops = 0;
+        while (continuation == null
+                && result.page.comments.isEmpty()
+                && token != null && hops < 2) {
+            hops++;
+            PostCommentsPage next = postCommentsSync(post, token);
+            for (String candidate : result.createCandidates) {
+                if (!next.createCandidates.contains(candidate)) {
+                    next.createCandidates.add(candidate);
+                }
+            }
+            if (next.page.countText.isEmpty()) {
+                next.page.countText = result.page.countText;
+            }
+            String nextToken = next.page.continuation;
+            result = next;
+            token = nextToken != null && !nextToken.equals(token)
+                    ? nextToken : null;
+        }
         return result;
+    }
+
+    /**
+     * Continuation token inside the post page's comments section
+     * placeholder, or null when the section is absent (comments off).
+     */
+    private static String commentsSectionToken(Object node, int depth) {
+        if (node == null || depth > 18) {
+            return null;
+        }
+        if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            JSONObject section = o.optJSONObject("itemSectionRenderer");
+            if (section != null
+                    && ("comments-section".equals(
+                            section.optString("targetId"))
+                    || "comment-item-section".equals(
+                            section.optString("sectionIdentifier")))) {
+                JSONObject command = findObject(section,
+                        "continuationCommand", 0);
+                String token = command == null ? ""
+                        : command.optString("token");
+                if (!token.isEmpty()) {
+                    return token;
+                }
+            }
+            JSONArray names = o.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    String found = commentsSectionToken(
+                            o.opt(names.optString(i)), depth + 1);
+                    if (found != null) {
+                        return found;
+                    }
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray a = (JSONArray) node;
+            for (int i = 0; i < a.length(); i++) {
+                String found = commentsSectionToken(a.opt(i), depth + 1);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     /** One replies-thread page for a post comment (browse route). */
