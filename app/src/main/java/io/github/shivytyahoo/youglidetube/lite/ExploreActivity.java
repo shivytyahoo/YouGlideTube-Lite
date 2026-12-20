@@ -8,6 +8,7 @@ import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -66,6 +67,8 @@ public final class ExploreActivity extends Activity {
     private final java.util.List<String[]> backStack =
             new java.util.ArrayList<String[]>();
     private String[] currentState;
+    private View focusInvoker;
+    private Button communityMoreButton;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -107,6 +110,37 @@ public final class ExploreActivity extends Activity {
         super.onBackPressed();
     }
 
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (tv && event.getAction() == KeyEvent.ACTION_DOWN
+                && getCurrentFocus() == null) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT
+                    || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                    || code == KeyEvent.KEYCODE_DPAD_UP
+                    || code == KeyEvent.KEYCODE_DPAD_DOWN
+                    || code == KeyEvent.KEYCODE_DPAD_CENTER
+                    || code == KeyEvent.KEYCODE_ENTER) {
+                View target = Ui.firstFocusable(content);
+                if (target == null) {
+                    target = Ui.firstFocusable(chipRow);
+                }
+                if (target != null) {
+                    target.requestFocus();
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    /** Async results may only move focus the user has not parked. */
+    private boolean mayMoveFocus() {
+        View focus = getCurrentFocus();
+        return focus == null || !focus.isShown()
+                || !focus.isAttachedToWindow() || focus == focusInvoker;
+    }
+
     private void pushBack() {
         if (currentState != null) {
             backStack.add(currentState);
@@ -146,6 +180,8 @@ public final class ExploreActivity extends Activity {
 
         HorizontalScrollView chipScroll = new HorizontalScrollView(this);
         chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.setFocusable(false);
+        chipScroll.setFocusableInTouchMode(false);
         chipRow = new LinearLayout(this);
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
         chipRow.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
@@ -176,6 +212,8 @@ public final class ExploreActivity extends Activity {
         root.addView(statusRow);
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         scroll.setFillViewport(true);
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -192,7 +230,19 @@ public final class ExploreActivity extends Activity {
         chip.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (label.equals(selectedChip) && currentState != null
+                        && (label.equals(currentState[1])
+                                || ("Music".equals(label)
+                                        && "music".equals(currentState[0]))
+                                || ("Mixes".equals(label)
+                                        && "mixes".equals(currentState[0]))
+                                || ("Community".equals(label)
+                                        && "community"
+                                                .equals(currentState[0])))) {
+                    return; // already here: no duplicate back entry
+                }
                 chipPicked = true;
+                focusInvoker = v;
                 pushBack();
                 if ("Music".equals(label)) {
                     loadMusicHome();
@@ -378,10 +428,8 @@ public final class ExploreActivity extends Activity {
         content.removeAllViews();
         List<DiscoveryApi.Mix> mixes = DiscoveryApi.dailyMixes(this);
         if (mixes.isEmpty()) {
-            content.addView(Ui.text(this,
-                    "Watch a few videos first — mixes are built from "
-                            + "what you watch.", 15, Ui.TEXT_SECONDARY,
-                    false));
+            showEmpty("Watch a few videos first - mixes are built "
+                    + "from what you watch.");
             return;
         }
         DiscoveryApi.Shelf shelf = new DiscoveryApi.Shelf();
@@ -428,14 +476,18 @@ public final class ExploreActivity extends Activity {
                                     : communityChannelName + " — posts";
                             content.addView(shelfTitle(heading));
                             if (page.posts.isEmpty()) {
-                                content.addView(Ui.text(
-                                        ExploreActivity.this,
-                                        "This channel has no community "
-                                                + "posts.",
-                                        15, Ui.TEXT_SECONDARY, false));
+                                showEmpty("This channel has no "
+                                        + "community posts.");
                                 return;
                             }
                         }
+                        boolean moreHadFocus = communityMoreButton != null
+                                && communityMoreButton.hasFocus();
+                        if (append && communityMoreButton != null) {
+                            content.removeView(communityMoreButton);
+                            communityMoreButton = null;
+                        }
+                        View firstNewCard = null;
                         java.util.Set<String> seen =
                                 new java.util.HashSet<String>();
                         for (int i = 0; i < content.getChildCount(); i++) {
@@ -451,6 +503,9 @@ public final class ExploreActivity extends Activity {
                                 View card = postView(post);
                                 card.setTag(key);
                                 content.addView(card);
+                                if (firstNewCard == null) {
+                                    firstNewCard = card;
+                                }
                             }
                         }
                         if (communityContinuation != null) {
@@ -471,16 +526,29 @@ public final class ExploreActivity extends Activity {
                                     new View.OnClickListener() {
                                         @Override
                                         public void onClick(View v) {
-                                            content.removeView(more);
+                                            // Keep the button (disabled)
+                                            // so focus and the retry
+                                            // path survive an error.
+                                            focusInvoker = more;
+                                            more.setEnabled(false);
+                                            more.setText("Loading...");
                                             loadCommunityPage(
                                                     communityContinuation,
                                                     true);
                                         }
                                     });
+                            communityMoreButton = more;
                             content.addView(more);
                         }
                         if (!append) {
                             focusFirstCard();
+                        } else if (tv && (moreHadFocus
+                                || getCurrentFocus() == null)) {
+                            View target = firstNewCard != null
+                                    ? firstNewCard : communityMoreButton;
+                            if (target != null) {
+                                target.requestFocus();
+                            }
                         }
                     }
 
@@ -490,6 +558,15 @@ public final class ExploreActivity extends Activity {
                             if (append) {
                                 setLoading(false, "");
                                 communityContinuation = token;
+                                if (communityMoreButton != null) {
+                                    communityMoreButton.setEnabled(true);
+                                    communityMoreButton.setText(
+                                            "Load more posts");
+                                    if (tv && mayMoveFocus()) {
+                                        communityMoreButton
+                                                .requestFocus();
+                                    }
+                                }
                                 Ui.safeToast(ExploreActivity.this,
                                         "Could not load more posts.",
                                         Toast.LENGTH_SHORT);
@@ -513,10 +590,36 @@ public final class ExploreActivity extends Activity {
             }
         }
         if (content.getChildCount() == 0) {
-            content.addView(Ui.text(this, "Nothing here right now.", 15,
-                    Ui.TEXT_SECONDARY, false));
+            showEmpty("Nothing here right now.");
+            return;
         }
         focusFirstCard();
+    }
+
+    /** Empty shelf/mixes/community: message plus a real action. */
+    private void showEmpty(String message) {
+        content.addView(Ui.text(this, message, 15,
+                Ui.TEXT_SECONDARY, false));
+        Button retry = Ui.buttonWithIcon(this, "Refresh",
+                IconButton.LOOP);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, Ui.dp(this, 14), 0, 0);
+        retry.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                chipPicked = false;
+                focusInvoker = v;
+                if (lastLoad != null) {
+                    lastLoad.run();
+                }
+            }
+        });
+        content.addView(retry, params);
+        if (tv && mayMoveFocus()) {
+            retry.requestFocus();
+        }
     }
 
     private void showError(String message) {
@@ -541,7 +644,7 @@ public final class ExploreActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         params.setMargins(0, Ui.dp(this, 14), 0, 0);
         content.addView(retry, params);
-        if (tv) {
+        if (tv && mayMoveFocus()) {
             retry.requestFocus();
         }
     }
@@ -555,28 +658,15 @@ public final class ExploreActivity extends Activity {
         content.post(new Runnable() {
             @Override
             public void run() {
-                View first = findFirstFocusable(content);
+                // Ui.firstFocusable skips scroll containers: the
+                // old local helper landed invisible focus on the
+                // shelf HorizontalScrollView itself.
+                View first = Ui.firstFocusable(content);
                 if (first != null) {
                     first.requestFocus();
                 }
             }
         });
-    }
-
-    private View findFirstFocusable(View view) {
-        if (view.isFocusable() && view.isShown()) {
-            return view;
-        }
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                View found = findFirstFocusable(group.getChildAt(i));
-                if (found != null) {
-                    return found;
-                }
-            }
-        }
-        return null;
     }
 
     // ---------------------------------------------------------------- views
@@ -599,6 +689,8 @@ public final class ExploreActivity extends Activity {
         box.addView(shelfTitle(shelf.title));
         HorizontalScrollView rowScroll = new HorizontalScrollView(this);
         rowScroll.setHorizontalScrollBarEnabled(false);
+        rowScroll.setFocusable(false);
+        rowScroll.setFocusableInTouchMode(false);
         // Let D-pad focus scroll the row instead of clipping at edges.
         rowScroll.setClipToPadding(false);
         int bleed = Ui.dp(this, 6);
@@ -742,6 +834,10 @@ public final class ExploreActivity extends Activity {
         VideoItem asItem = new VideoItem(mix.seedVideoId, mix.title,
                 "Mix - radio queue", "", "");
         View card = videoCard(asItem, false, false);
+        // A mix plays from its seed even when the seed id is not a
+        // plain 11-char video id; keep the card reachable.
+        card.setFocusable(true);
+        card.setClickable(true);
         card.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -854,11 +950,14 @@ public final class ExploreActivity extends Activity {
             LinearLayout images = new LinearLayout(this);
             images.setOrientation(LinearLayout.HORIZONTAL);
             imageScroll.setFocusable(false);
+            imageScroll.setFocusableInTouchMode(false);
             for (String url : post.imageUrls) {
                 ImageView image = new ImageView(this);
                 image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                image.setFocusable(true);
-                image.setClickable(true);
+                // The card handles the tap; a focusable image with
+                // no listener was a dead D-pad stop.
+                image.setFocusable(false);
+                image.setClickable(false);
                 image.setContentDescription("Post image");
                 image.setBackground(Ui.focusableBackground(this,
                         Ui.SURFACE_LIGHT, 12));
@@ -883,7 +982,18 @@ public final class ExploreActivity extends Activity {
                 label += " - " + Math.round(choice.voteRatio * 100) + "%";
             }
             TextView choiceView = Ui.text(this, label, 14, Ui.TEXT, false);
-            choiceView.setBackground(Ui.rounded(this, Ui.SURFACE_LIGHT, 8));
+            choiceView.setBackground(Ui.focusableBackground(this,
+                    Ui.SURFACE_LIGHT, 8));
+            choiceView.setFocusable(true);
+            choiceView.setClickable(true);
+            choiceView.setContentDescription("Vote: " + choice.text
+                    + " (opens the channel Posts tab)");
+            choiceView.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openChannelPosts(post);
+                }
+            });
             choiceView.setPadding(Ui.dp(this, 12), Ui.dp(this, 10),
                     Ui.dp(this, 12), Ui.dp(this, 10));
             LinearLayout.LayoutParams choiceParams =
@@ -895,7 +1005,7 @@ public final class ExploreActivity extends Activity {
         }
         if (!post.poll.isEmpty()) {
             TextView pollNote = Ui.text(this,
-                    "Poll results are read-only here.", 12,
+                    "Tap a choice to vote on the channel Posts tab.", 12,
                     Ui.TEXT_SECONDARY, false);
             LinearLayout.LayoutParams pollNoteParams =
                     new LinearLayout.LayoutParams(
@@ -916,16 +1026,22 @@ public final class ExploreActivity extends Activity {
         }
 
         if (post.sharedVideo != null) {
-            TextView shared = Ui.text(this,
-                    "Video: " + post.sharedVideo.title, 14, Ui.ACCENT,
-                    true);
-            shared.setMaxLines(2);
+            Button shared = Ui.button(this,
+                    "Play video: " + post.sharedVideo.title);
+            shared.setSingleLine(true);
             shared.setEllipsize(TextUtils.TruncateAt.END);
+            shared.setMaxWidth(Ui.dp(this, tv ? 640 : 320));
             LinearLayout.LayoutParams sharedParams =
                     new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT);
             sharedParams.setMargins(0, Ui.dp(this, 10), 0, 0);
+            shared.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openWatch(post.sharedVideo);
+                }
+            });
             card.addView(shared, sharedParams);
         }
 
@@ -937,7 +1053,29 @@ public final class ExploreActivity extends Activity {
             counts = counts.isEmpty() ? post.commentText + " comments"
                     : counts + " - " + post.commentText + " comments";
         }
-        if (!counts.isEmpty()) {
+        boolean canEngage = !post.authorChannelId.isEmpty()
+                || !communityChannelId.isEmpty();
+        if (canEngage) {
+            // Like/comment live on the channel Posts tab; route
+            // there instead of showing dead counts.
+            Button engage = Ui.button(this, counts.isEmpty()
+                    ? "Like / comment" : counts + " - Like / comment");
+            engage.setSingleLine(true);
+            engage.setEllipsize(TextUtils.TruncateAt.END);
+            engage.setMaxWidth(Ui.dp(this, tv ? 640 : 320));
+            LinearLayout.LayoutParams engageParams =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            engageParams.setMargins(0, Ui.dp(this, 10), 0, 0);
+            engage.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openChannelPosts(post);
+                }
+            });
+            card.addView(engage, engageParams);
+        } else if (!counts.isEmpty()) {
             TextView countsView = Ui.text(this, counts, 12,
                     Ui.TEXT_SECONDARY, false);
             LinearLayout.LayoutParams countsParams =
@@ -948,19 +1086,17 @@ public final class ExploreActivity extends Activity {
             card.addView(countsView, countsParams);
         }
 
-        boolean actionable = post.sharedVideo != null
-                || !post.authorChannelId.isEmpty();
+        boolean actionable = canEngage || post.sharedVideo != null;
         card.setFocusable(actionable);
         card.setClickable(actionable);
         if (actionable) {
             card.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    if (post.sharedVideo != null) {
+                    if (canEngage) {
+                        openChannelPosts(post);
+                    } else if (post.sharedVideo != null) {
                         openWatch(post.sharedVideo);
-                    } else if (!post.authorChannelId.isEmpty()) {
-                        openChannel(post.authorChannelId, post.author,
-                                post.authorAvatarUrl);
                     }
                 }
             });
@@ -991,6 +1127,24 @@ public final class ExploreActivity extends Activity {
                 item.channelId);
         intent.putExtra(ShortsActivity.EXTRA_SEED_CHANNEL_AVATAR,
                 item.channelAvatarUrl);
+        startActivity(intent);
+    }
+
+    /** Engagement (like/poll/comments) lives on the Posts tab. */
+    private void openChannelPosts(DiscoveryApi.Post post) {
+        String id = !post.authorChannelId.isEmpty()
+                ? post.authorChannelId : communityChannelId;
+        if (id.isEmpty()) {
+            Ui.safeToast(this, "This post cannot be opened here.",
+                    Toast.LENGTH_SHORT);
+            return;
+        }
+        Intent intent = new Intent(this, ChannelActivity.class);
+        intent.putExtra(ChannelActivity.EXTRA_CHANNEL_ID, id);
+        intent.putExtra(ChannelActivity.EXTRA_CHANNEL_NAME, post.author);
+        intent.putExtra(ChannelActivity.EXTRA_CHANNEL_AVATAR,
+                post.authorAvatarUrl);
+        intent.putExtra(ChannelActivity.EXTRA_TAB, "posts");
         startActivity(intent);
     }
 

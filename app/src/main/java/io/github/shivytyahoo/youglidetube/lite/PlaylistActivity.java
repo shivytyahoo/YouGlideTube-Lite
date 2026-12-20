@@ -1,6 +1,7 @@
 package io.github.shivytyahoo.youglidetube.lite;
 
 import android.app.Activity;
+import android.widget.Toast;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -315,6 +316,12 @@ public final class PlaylistActivity extends Activity {
                             if (message != null) {
                                 message.setVisibility(View.GONE);
                             }
+                            if (tv && (getCurrentFocus() == null
+                                    || getCurrentFocus()
+                                            == retryButton)) {
+                                // Retry just hid with the message.
+                                grid.requestFocus();
+                            }
                             String countText = totalCount > videos.size()
                                     ? videos.size() + " of " + totalCount
                                             + " videos"
@@ -362,14 +369,48 @@ public final class PlaylistActivity extends Activity {
         if (box != null) {
             box.setVisibility(View.VISIBLE);
         }
-        if (tv && showRetry && getCurrentFocus() == null) {
+        if (tv && showRetry) {
+            // Retry must own the remote while the message is up;
+            // focus left on cards behind it made OK play hidden
+            // videos and Retry unreachable.
             retryButton.requestFocus();
+        } else if (tv && playAllButton != null) {
+            playAllButton.requestFocus();
         }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (tv && event.getAction()
+                == android.view.KeyEvent.ACTION_DOWN
+                && getCurrentFocus() == null) {
+            int code = event.getKeyCode();
+            if (code == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                    || code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                    || code == android.view.KeyEvent.KEYCODE_DPAD_UP
+                    || code == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                    || code == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                    || code == android.view.KeyEvent.KEYCODE_ENTER) {
+                View target = retryButton != null
+                        && retryButton.getVisibility() == View.VISIBLE
+                        ? retryButton
+                        : !videos.isEmpty() ? grid : playAllButton;
+                if (target != null) {
+                    target.requestFocus();
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     /** Play from an index with the rest of the playlist queued after. */
     private void playFrom(int index, boolean shuffle) {
         if (videos.isEmpty() || index < 0 || index >= videos.size()) {
+            Toast.makeText(this, videos.isEmpty()
+                    ? "Nothing to play in this playlist yet."
+                    : "That video is not available.",
+                    Toast.LENGTH_SHORT).show();
             return;
         }
         List<VideoItem> order = new ArrayList<VideoItem>(videos);

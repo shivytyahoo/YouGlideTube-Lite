@@ -19,7 +19,7 @@ public final class OverlayGeometryTest {
     private static final String[] NAMES = {
             "COLLAPSE", "TITLE", "PIP", "CAST", "SLEEP", "SETTINGS",
             "PREVIOUS", "PLAY", "NEXT", "TIME_PILL", "QUALITY_PILL",
-            "FULLSCREEN", "SEEK"};
+            "FULLSCREEN", "SEEK", "RESIZE"};
 
     public static void main(String[] args) {
         // Portrait phone surfaces (dp): 16:9 and 2.39:1 trailer at

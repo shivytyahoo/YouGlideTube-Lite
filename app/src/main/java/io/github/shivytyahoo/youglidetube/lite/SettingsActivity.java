@@ -173,7 +173,7 @@ public final class SettingsActivity extends Activity {
         searchField.setTextColor(textColor());
         searchField.setHintTextColor(secondaryColor());
         searchField.setSingleLine(true);
-        searchField.setBackground(Ui.rounded(this, cardColor(), 14));
+        searchField.setBackground(Ui.focusableBackground(this, cardColor(), 14));
         int pad = Ui.dp(this, 14);
         searchField.setPadding(pad, pad, pad, pad);
         searchField.setCompoundDrawablesWithIntrinsicBounds(
@@ -205,6 +205,8 @@ public final class SettingsActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
+        scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         rowsBox = new LinearLayout(this);
         rowsBox.setOrientation(LinearLayout.VERTICAL);
         rowsBox.setPadding(0, 0, 0, Ui.dp(this, 32));
@@ -215,6 +217,16 @@ public final class SettingsActivity extends Activity {
     }
 
     private void rebuild(int focusIndex) {
+        // Async rebuilds (cache label, onResume) used to destroy
+        // the focused row and restore by a stale click index, so
+        // D-pad focus vanished. Capture where focus really is.
+        View focused = getCurrentFocus();
+        int current = focused == null ? -1
+                : focusableRows.indexOf(focused);
+        if (current >= 0) {
+            focusIndex = current;
+            lastFocusIndex = current;
+        }
         rowsBox.removeAllViews();
         focusableRows.clear();
         if (filter.isEmpty()) {
@@ -694,15 +706,34 @@ public final class SettingsActivity extends Activity {
                 new RowAction() {
                     @Override
                     public void run() {
-                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-                        try {
-                            startActivityForResult(intent, REQUEST_FOLDER);
-                        } catch (Exception e) {
-                            toast("No folder picker on this device.");
+                        if (tv) {
+                            // Many TVs have no folder picker; offer
+                            // the default folder directly instead of
+                            // a dead toast.
+                            showChoice("Download folder",
+                                    new String[]{
+                                            "Downloads/YouGlideTubeLite",
+                                            "Choose with file picker"},
+                                    Settings.hasCustomDownloadFolder(
+                                            activity) ? 1 : 0,
+                                    new ChoiceListener() {
+                                        @Override
+                                        public void onChosen(int index) {
+                                            if (index == 0) {
+                                                Settings.resetDownloadFolder(
+                                                        activity);
+                                                toast("Downloads go to "
+                                                        + "Downloads/"
+                                                        + "YouGlideTubeLite.");
+                                                rebuild(lastFocusIndex);
+                                            } else {
+                                                pickDownloadFolder();
+                                            }
+                                        }
+                                    });
+                            return;
                         }
+                        pickDownloadFolder();
                     }
                 }));
         if (Settings.hasCustomDownloadFolder(this)) {
@@ -718,7 +749,8 @@ public final class SettingsActivity extends Activity {
         }
 
         specs.add(spec("Appearance", "Themes and backgrounds",
-                "Preset looks and animated backgrounds",
+                tv ? "Preset looks and accent colour"
+                        : "Preset looks and animated backgrounds",
                 SystemExtras.THEME_NAMES[SystemExtras.themeIndex(this)],
                 IconButton.RESIZE, openExtras(ExtrasActivity.MODE_THEMES)));
         specs.add(spec("Appearance", "Theme accent",
@@ -1334,6 +1366,13 @@ public final class SettingsActivity extends Activity {
             public void onClick(View v) {
                 pendingDiagnostics = Diagnostics.report(
                         SettingsActivity.this);
+                if (tv) {
+                    // One tap straight to Downloads: many TVs have
+                    // no document picker, and cancelling it saved
+                    // nothing.
+                    saveDiagnosticsToDownloads();
+                    return;
+                }
                 Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("text/plain");
@@ -1382,10 +1421,27 @@ public final class SettingsActivity extends Activity {
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(Ui.color(Color.TRANSPARENT));
         }
-        copy.requestFocus();
+        if (tv) {
+            save.requestFocus();
+        } else {
+            copy.requestFocus();
+        }
     }
 
     // ----------------------------------------------------------------- misc
+
+    private void pickDownloadFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQUEST_FOLDER);
+        } catch (Exception e) {
+            toast("No folder picker on this device. Downloads stay "
+                    + "in Downloads/YouGlideTubeLite.");
+        }
+    }
 
     private void saveDiagnosticsToDownloads() {
         String report = pendingDiagnostics != null

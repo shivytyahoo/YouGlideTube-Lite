@@ -352,7 +352,7 @@ public final class LocalMediaActivity extends Activity {
         filterView.setTextColor(Ui.TEXT);
         filterView.setHintTextColor(Ui.TEXT_SECONDARY);
         filterView.setSingleLine(true);
-        filterView.setBackground(Ui.rounded(this, Ui.SURFACE, 8));
+        filterView.setBackground(Ui.focusableBackground(this, Ui.SURFACE, 8));
         int filterPad = Ui.dp(this, 12);
         filterView.setPadding(filterPad, filterPad, filterPad, filterPad);
         LinearLayout.LayoutParams filterParams = new LinearLayout.LayoutParams(
@@ -523,6 +523,12 @@ public final class LocalMediaActivity extends Activity {
                 visible.add(item);
             }
         }
+        Object focusTag = null;
+        View focusedBefore = getCurrentFocus();
+        if (tv && focusedBefore != null
+                && isDescendant(focusedBefore, listBox)) {
+            focusTag = focusedBefore.getTag();
+        }
         listBox.removeAllViews();
         if (visible.isEmpty()) {
             summaryView.setText(items.isEmpty()
@@ -570,6 +576,7 @@ public final class LocalMediaActivity extends Activity {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             Button play = Ui.buttonWithIcon(this, "Play", IconButton.PLAY);
+            play.setTag(item.uri + ":play");
             play.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -587,6 +594,7 @@ public final class LocalMediaActivity extends Activity {
         if (visible.size() > renderCap) {
             Button more = Ui.button(this, "Show more ("
                     + (visible.size() - renderCap) + " more)");
+            more.setTag("show-more");
             more.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -596,10 +604,20 @@ public final class LocalMediaActivity extends Activity {
             });
             listBox.addView(more);
         }
-        if (tv && mayFocus && !firstRenderDone && firstPlay != null
-                && playerBox.getVisibility() != View.VISIBLE
+        if (tv && playerBox.getVisibility() != View.VISIBLE
                 && !filterView.hasFocus()) {
-            firstPlay.requestFocus();
+            if (mayFocus && !firstRenderDone && firstPlay != null) {
+                firstPlay.requestFocus();
+            } else if (focusTag != null) {
+                // Rebuild deleted the focused button: refocus its
+                // twin, or the first Play when it is gone.
+                View twin = listBox.findViewWithTag(focusTag);
+                if (twin != null) {
+                    twin.requestFocus();
+                } else if (firstPlay != null) {
+                    firstPlay.requestFocus();
+                }
+            }
         }
         if (!visible.isEmpty()) {
             firstRenderDone = true;
@@ -617,6 +635,8 @@ public final class LocalMediaActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT);
         surfaceParams.gravity = Gravity.CENTER;
         box.addView(surfaceView, surfaceParams);
+        box.setFocusable(false);
+        box.setFocusableInTouchMode(false);
         box.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -643,6 +663,7 @@ public final class LocalMediaActivity extends Activity {
         playerControls.addView(playerErrorView);
 
         seekBar = new SeekBar(this);
+        Ui.styleSeekBar(this, seekBar);
         seekBar.setMax(1000);
         seekBar.setFocusable(true);
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -843,6 +864,33 @@ public final class LocalMediaActivity extends Activity {
         playingIndex = -1;
         playerBox.setVisibility(View.GONE);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (tv) {
+            listBox.post(new Runnable() {
+                @Override
+                public void run() {
+                    View first = Ui.firstFocusable(listBox);
+                    if (first == null) {
+                        first = Ui.firstFocusable(
+                                findViewById(android.R.id.content));
+                    }
+                    if (first != null) {
+                        first.requestFocus();
+                    }
+                }
+            });
+        }
+    }
+
+    private static boolean isDescendant(View view, View ancestor) {
+        View node = view;
+        while (node != null) {
+            if (node == ancestor) {
+                return true;
+            }
+            android.view.ViewParent parent = node.getParent();
+            node = parent instanceof View ? (View) parent : null;
+        }
+        return false;
     }
 
     private void releasePlayer() {
@@ -909,17 +957,46 @@ public final class LocalMediaActivity extends Activity {
                     closePlayer();
                     return true;
                 case KeyEvent.KEYCODE_DPAD_LEFT:
-                    if (!seekBar.hasFocus()) {
-                        seekBy(-10000);
-                        return true;
-                    }
-                    break;
                 case KeyEvent.KEYCODE_DPAD_RIGHT:
-                    if (!seekBar.hasFocus()) {
-                        seekBy(10000);
+                case KeyEvent.KEYCODE_DPAD_UP:
+                case KeyEvent.KEYCODE_DPAD_DOWN: {
+                    // Player owns the remote while open: Left/Right
+                    // walk the button row (Previous/Next/Back were
+                    // unreachable when every press seeked), seek
+                    // only from the seek bar / hidden controls, and
+                    // focus never escapes to the list behind.
+                    View focused = getCurrentFocus();
+                    int code = event.getKeyCode();
+                    if (!isDescendant(focused, playerBox)) {
+                        playPauseButton.requestFocus();
+                        return true;
+                    }
+                    boolean horizontal = code
+                            == KeyEvent.KEYCODE_DPAD_LEFT
+                            || code == KeyEvent.KEYCODE_DPAD_RIGHT;
+                    if (horizontal && (focused == seekBar
+                            || playerControls.getVisibility()
+                                    != View.VISIBLE)) {
+                        if (focused != seekBar) {
+                            seekBy(code == KeyEvent.KEYCODE_DPAD_LEFT
+                                    ? -10000 : 10000);
+                            return true;
+                        }
+                        break;
+                    }
+                    int direction = code == KeyEvent.KEYCODE_DPAD_LEFT
+                            ? View.FOCUS_LEFT
+                            : code == KeyEvent.KEYCODE_DPAD_RIGHT
+                            ? View.FOCUS_RIGHT
+                            : code == KeyEvent.KEYCODE_DPAD_UP
+                            ? View.FOCUS_UP : View.FOCUS_DOWN;
+                    View next = playerBox.focusSearch(focused, direction);
+                    if (next == null || next == focused
+                            || !isDescendant(next, playerBox)) {
                         return true;
                     }
                     break;
+                }
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
                 case KeyEvent.KEYCODE_SPACE:
                     togglePlayPause();

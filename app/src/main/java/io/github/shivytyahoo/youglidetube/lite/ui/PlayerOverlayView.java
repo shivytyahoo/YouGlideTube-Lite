@@ -216,6 +216,63 @@ public final class PlayerOverlayView extends View {
         invalidate();
     }
 
+    /** Take view focus back without moving the drawn ring. */
+    public void grabFocus() {
+        requestFocus();
+        invalidate();
+    }
+
+    /** True when the drawn ring is on Play (centre cluster). */
+    public boolean isPlayFocused() {
+        return focusId == OverlayGeometry.PLAY;
+    }
+
+    /** True when the drawn ring is on the seek bar. */
+    public boolean isSeekFocused() {
+        return focusId == OverlayGeometry.SEEK;
+    }
+
+    /** Current ring position (state, independent of view focus). */
+    public int focusId() {
+        return focusId;
+    }
+
+    /** True when the ring is on the top row of controls. */
+    public boolean isTopRowFocused() {
+        return focusId == OverlayGeometry.COLLAPSE
+                || focusId == OverlayGeometry.PIP
+                || focusId == OverlayGeometry.CAST
+                || focusId == OverlayGeometry.RESIZE
+                || focusId == OverlayGeometry.SLEEP
+                || focusId == OverlayGeometry.SETTINGS;
+    }
+
+    /**
+     * Move the ring one step, clamped at every edge. The ring is
+     * state owned here; WatchActivity routes D-pad keys itself so a
+     * lost view focus can never make the remote go dead.
+     */
+    public void moveRing(int dx, int dy) {
+        OverlayGeometry g = geometry();
+        if (g != null) {
+            focusId = g.moveFocus(focusId, dx, dy);
+        }
+        requestFocus();
+        invalidate();
+    }
+
+    /** Activate the control under the ring (TV centre key). */
+    public void activateFocused() {
+        if (focusId == OverlayGeometry.SEEK) {
+            if (listener != null) {
+                listener.onInteraction();
+                listener.onPlayPause();
+            }
+            return;
+        }
+        activate(focusId);
+    }
+
     private float dp(float value) {
         return value * density;
     }
@@ -601,6 +658,13 @@ public final class PlayerOverlayView extends View {
         return g == null || g.moveFocus(focusId, 0, 1) == focusId;
     }
 
+    /** True when D-pad Right cannot move focus any further right. */
+    public boolean focusAtRightEdge() {
+        OverlayGeometry g = geometry();
+        return g != null && focusId != OverlayGeometry.SEEK
+                && g.moveFocus(focusId, 1, 0) == focusId;
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (!tv) {
@@ -620,7 +684,12 @@ public final class PlayerOverlayView extends View {
                 } else {
                     int next = g.moveFocus(focusId, -1, 0);
                     if (next == focusId) {
-                        return false; // edge: focus search leaves overlay
+                        // Edge: stay in the overlay. Returning false
+                        // let Android focus search park focus on the
+                        // full-screen player frame (clickable, so
+                        // focusable, with no visible ring), where
+                        // every later arrow did nothing.
+                        return true;
                     }
                     focusId = next;
                     invalidate();
@@ -635,7 +704,7 @@ public final class PlayerOverlayView extends View {
                 } else {
                     int next = g.moveFocus(focusId, 1, 0);
                     if (next == focusId) {
-                        return false;
+                        return true; // edge: stay, see Left above
                     }
                     focusId = next;
                     invalidate();
@@ -644,9 +713,10 @@ public final class PlayerOverlayView extends View {
             case KeyEvent.KEYCODE_DPAD_UP: {
                 int next = g.moveFocus(focusId, 0, -1);
                 if (next == focusId) {
-                    // Top edge: let focus reach the TV top bar
-                    // (channel / Like / Subscribe) instead of trapping.
-                    return false;
+                    // Top edge: there is no TV top bar to reach, so
+                    // stay in the overlay instead of escaping to
+                    // the invisible player frame.
+                    return true;
                 }
                 focusId = next;
                 invalidate();
@@ -655,7 +725,9 @@ public final class PlayerOverlayView extends View {
             case KeyEvent.KEYCODE_DPAD_DOWN: {
                 int next = g.moveFocus(focusId, 0, 1);
                 if (next == focusId) {
-                    return false;
+                    // Bottom edge: WatchActivity intercepts Down
+                    // here and opens Up Next; never escape.
+                    return true;
                 }
                 focusId = next;
                 invalidate();

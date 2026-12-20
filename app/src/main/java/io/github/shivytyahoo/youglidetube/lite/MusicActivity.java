@@ -115,6 +115,9 @@ public final class MusicActivity extends Activity
 
     private EditText searchField;
     private TextView statusText;
+    private Button retryButton;
+    private boolean initialLoadDone;
+    private long lyricsManualUntilMs;
     private ProgressBar browseSpinner;
     private ListView list;
     private UpNextAdapter adapter;
@@ -265,14 +268,44 @@ public final class MusicActivity extends Activity
 
     // ---------------------------------------------------------------- layout
 
+    /** Viewport height in dp, for sizing the player to short TVs. */
+    private int viewportHeightDp() {
+        int heightDp = getResources().getConfiguration().screenHeightDp;
+        if (heightDp > 0
+                && heightDp != Configuration.SCREEN_HEIGHT_DP_UNDEFINED) {
+            return heightDp;
+        }
+        android.util.DisplayMetrics metrics =
+                getResources().getDisplayMetrics();
+        return metrics.density > 0
+                ? (int) (metrics.heightPixels / metrics.density) : 0;
+    }
+
+    /** Short TV (e.g. 540dp high): the player panel must shrink. */
+    private boolean shortTv() {
+        return tv && viewportHeightDp() < 600;
+    }
+
+    private static boolean isDescendant(View view, View ancestor) {
+        View node = view;
+        while (node != null) {
+            if (node == ancestor) {
+                return true;
+            }
+            android.view.ViewParent parent = node.getParent();
+            node = parent instanceof View ? (View) parent : null;
+        }
+        return false;
+    }
+
     private View buildLayout() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(wide ? LinearLayout.HORIZONTAL
                 : LinearLayout.VERTICAL);
         root.setBackgroundColor(Ui.BG);
         int pad = Ui.dp(this, tv ? 36 : 16);
-        root.setPadding(pad, Ui.dp(this, tv ? 28 : 12), pad,
-                Ui.dp(this, tv ? 28 : 12));
+        int padY = Ui.dp(this, shortTv() ? 16 : tv ? 28 : 12);
+        root.setPadding(pad, padY, pad, padY);
 
         browsePanel = buildBrowsePanel();
         playerPanel = buildPlayerPanel();
@@ -403,6 +436,9 @@ public final class MusicActivity extends Activity
                     this, android.graphics.Color.TRANSPARENT, 14));
             card.setPadding(Ui.dp(this, 6), Ui.dp(this, 6),
                     Ui.dp(this, 6), Ui.dp(this, 6));
+            // Tag carries the song id so a shelves rebuild can put
+            // focus back on the equivalent card.
+            card.setTag(item.id);
             if (firstShelfCard == null) {
                 firstShelfCard = card;
             }
@@ -464,7 +500,11 @@ public final class MusicActivity extends Activity
                 ThumbLoader.get(this).load(art,
                         "https://i.ytimg.com/vi/" + item.id
                                 + "/hqdefault.jpg", Ui.dp(this, 396));
-                TextView name = Ui.text(this, item.title, 13, Ui.TEXT, true);
+                boolean playing = current != null
+                        && item.id.equals(current.id);
+                TextView name = Ui.text(this,
+                        (playing ? "\u25B6 " : "") + item.title,
+                        13, Ui.TEXT, true);
                 name.setMaxLines(1);
                 name.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 card.addView(name, new LinearLayout.LayoutParams(
@@ -486,6 +526,40 @@ public final class MusicActivity extends Activity
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.addView(row);
         shelvesBox.addView(scroll);
+    }
+
+    /** Move the playing marker on shelf cards without a rebuild. */
+    private void refreshShelfNowPlaying() {
+        if (shelvesBox != null) {
+            refreshShelfNowPlaying(shelvesBox);
+        }
+    }
+
+    private void refreshShelfNowPlaying(View view) {
+        if (view instanceof LinearLayout
+                && view.getTag() instanceof String) {
+            LinearLayout card = (LinearLayout) view;
+            // Song cards are art + title + artist; artist cards
+            // start with an avatar and keep their channel name.
+            if (card.getChildCount() >= 2
+                    && card.getChildAt(0) instanceof ImageView
+                    && card.getChildAt(1) instanceof TextView) {
+                TextView name = (TextView) card.getChildAt(1);
+                String title = name.getText().toString();
+                if (title.startsWith("\u25B6 ")) {
+                    title = title.substring(2);
+                }
+                boolean playing = current != null
+                        && current.id.equals(view.getTag());
+                name.setText((playing ? "\u25B6 " : "") + title);
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                refreshShelfNowPlaying(group.getChildAt(i));
+            }
+        }
     }
 
     private LinearLayout buildBrowsePanel() {
@@ -600,6 +674,21 @@ public final class MusicActivity extends Activity
         statusParams.setMargins(Ui.dp(this, 4), Ui.dp(this, 10), 0, 0);
         panel.addView(statusText, statusParams);
 
+        // Empty/failed search lands here: a real focused control,
+        // never an empty list the remote disappears into.
+        retryButton = Ui.button(this, "Retry");
+        retryButton.setVisibility(View.GONE);
+        retryButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                retryButton.setVisibility(View.GONE);
+                loadSearch(currentQuery, searchMode);
+            }
+        });
+        LinearLayout.LayoutParams retryParams = wrap();
+        retryParams.setMargins(Ui.dp(this, 4), Ui.dp(this, 8), 0, 0);
+        panel.addView(retryButton, retryParams);
+
         list = new ListView(this);
         list.setAdapter(adapter);
         list.setSelector(Ui.focusRing(this));
@@ -609,7 +698,8 @@ public final class MusicActivity extends Activity
         list.setPadding(Ui.dp(this, 6), Ui.dp(this, 8),
                 Ui.dp(this, 6), Ui.dp(this, 16));
         list.setClipToPadding(false);
-        list.setFocusable(true);
+        // An empty list must not be an invisible focus stop.
+        list.setFocusable(adapter.getCount() > 0);
         list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> parent, View view,
@@ -640,6 +730,7 @@ public final class MusicActivity extends Activity
         shelvesBox.setOrientation(LinearLayout.VERTICAL);
         shelvesScroll = new ScrollView(this);
         shelvesScroll.setVerticalScrollBarEnabled(false);
+        shelvesScroll.setFocusable(false);
         shelvesScroll.addView(shelvesBox);
         shelvesScroll.setOnScrollChangeListener(
                 new View.OnScrollChangeListener() {
@@ -713,15 +804,22 @@ public final class MusicActivity extends Activity
         spinnerParams.gravity = Gravity.CENTER;
         playerSpinner.setVisibility(View.GONE);
         artworkFrame.addView(playerSpinner, spinnerParams);
+        // Height-based artwork: on a 540dp-high TV the fixed 248dp
+        // pushed options/lyrics off-screen. Shrink it so title,
+        // seek, controls, options and a lyrics strip all fit.
+        int artworkDp = shortTv() ? 120
+                : tv && viewportHeightDp() < 720 ? 180
+                : tv ? 248 : 190;
         panel.addView(artworkFrame, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                Ui.dp(this, tv ? 248 : 190)));
+                Ui.dp(this, artworkDp)));
 
-        songTitle = Ui.text(this, "Pick a song", tv ? 22 : 18, Ui.TEXT, true);
+        songTitle = Ui.text(this, "Pick a song",
+                shortTv() ? 18 : tv ? 22 : 18, Ui.TEXT, true);
         songTitle.setMaxLines(2);
         songTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams titleParams = wrap();
-        titleParams.setMargins(0, Ui.dp(this, 14), 0, 0);
+        titleParams.setMargins(0, Ui.dp(this, shortTv() ? 8 : 14), 0, 0);
         panel.addView(songTitle, titleParams);
         songChannel = Ui.text(this, "", 14, Ui.TEXT_SECONDARY, false);
         songChannel.setMaxLines(1);
@@ -765,7 +863,7 @@ public final class MusicActivity extends Activity
         seekRow.addView(seekBar, seekParams);
         seekRow.addView(durationText);
         LinearLayout.LayoutParams seekRowParams = matchRow();
-        seekRowParams.setMargins(0, Ui.dp(this, 10), 0, 0);
+        seekRowParams.setMargins(0, Ui.dp(this, shortTv() ? 4 : 10), 0, 0);
         panel.addView(seekRow, seekRowParams);
 
         LinearLayout controls = new LinearLayout(this);
@@ -793,8 +891,8 @@ public final class MusicActivity extends Activity
                 playNext();
             }
         });
-        int small = Ui.dp(this, tv ? 64 : 56);
-        int big = Ui.dp(this, tv ? 80 : 68);
+        int small = Ui.dp(this, shortTv() ? 52 : tv ? 64 : 56);
+        int big = Ui.dp(this, shortTv() ? 64 : tv ? 80 : 68);
         controls.addView(previous,
                 new LinearLayout.LayoutParams(small, small));
         LinearLayout.LayoutParams playParams =
@@ -808,7 +906,8 @@ public final class MusicActivity extends Activity
         lyricsHeading =
                 Ui.text(this, "Lyrics", tv ? 18 : 15, Ui.TEXT, true);
         LinearLayout.LayoutParams headingParams = wrap();
-        headingParams.setMargins(0, Ui.dp(this, 14), 0, Ui.dp(this, 6));
+        headingParams.setMargins(0, Ui.dp(this, shortTv() ? 8 : 14), 0,
+                Ui.dp(this, shortTv() ? 2 : 6));
         panel.addView(lyricsHeading, headingParams);
         lyricsStatus = Ui.text(this, "Lyrics appear here while a song plays.",
                 14, Ui.TEXT_SECONDARY, false);
@@ -825,6 +924,17 @@ public final class MusicActivity extends Activity
             lyricsScroll.setBackground(Ui.focusableBackground(this,
                     Color.TRANSPARENT, 12));
         }
+        lyricsScroll.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, android.view.MotionEvent e) {
+                if (e.getActionMasked()
+                        == android.view.MotionEvent.ACTION_MOVE) {
+                    lyricsManualUntilMs =
+                            System.currentTimeMillis() + 8000;
+                }
+                return false;
+            }
+        });
         lyricsScroll.addView(lyricsBox);
         panel.addView(lyricsScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -864,6 +974,8 @@ public final class MusicActivity extends Activity
     private void submitSearch() {
         String query = searchField.getText().toString().trim();
         if (query.isEmpty()) {
+            toast("Type a song name to search");
+            searchField.requestFocus();
             return;
         }
         InputMethodManager keyboard = (InputMethodManager)
@@ -963,6 +1075,9 @@ public final class MusicActivity extends Activity
         final int generation = ++searchGeneration;
         browseSpinner.setVisibility(View.VISIBLE);
         statusText.setVisibility(View.GONE);
+        if (retryButton != null) {
+            retryButton.setVisibility(View.GONE);
+        }
         InnerTube.search(query, null, new InnerTube.Callback<Page>() {
             @Override
             public void onResult(Page page) {
@@ -975,13 +1090,27 @@ public final class MusicActivity extends Activity
                 continuation = page.continuation;
                 adapter.setItems(page.videos);
                 buildShelves(page.videos);
+                list.setFocusable(!page.videos.isEmpty());
                 list.setSelection(0);
                 if (shelvesScroll != null) {
                     shelvesScroll.scrollTo(0, 0);
                 }
+                // Only land the remote when it is still in the
+                // browse/search area (or this is the first load);
+                // a user who moved to the player keeps their focus.
+                boolean mayFocus = tv && (!initialLoadDone
+                        || getCurrentFocus() == null
+                        || isDescendant(getCurrentFocus(), browsePanel));
+                initialLoadDone = true;
                 if (page.videos.isEmpty()) {
                     showStatus("No songs found for \"" + query + "\".");
-                } else if (tv) {
+                    if (retryButton != null) {
+                        retryButton.setVisibility(View.VISIBLE);
+                        if (mayFocus) {
+                            retryButton.requestFocus();
+                        }
+                    }
+                } else if (mayFocus) {
                     // Land the remote on the first result: the list
                     // for a search, the first shelf card for browse.
                     if (searchMode) {
@@ -1003,6 +1132,16 @@ public final class MusicActivity extends Activity
                 browseSpinner.setVisibility(View.GONE);
                 Diagnostics.log("Music search failed: " + message);
                 showStatus("Search failed. Check the connection and retry.");
+                boolean mayFocus = tv && (!initialLoadDone
+                        || getCurrentFocus() == null
+                        || isDescendant(getCurrentFocus(), browsePanel));
+                initialLoadDone = true;
+                if (retryButton != null) {
+                    retryButton.setVisibility(View.VISIBLE);
+                    if (mayFocus) {
+                        retryButton.requestFocus();
+                    }
+                }
             }
         });
     }
@@ -1031,24 +1170,53 @@ public final class MusicActivity extends Activity
                         fresh.add(item);
                     }
                 }
-                // UpNextAdapter has no addItems; rebuild keeping scroll.
+                // UpNextAdapter has no addItems; rebuild keeping
+                // the selected row (not just the first visible one)
+                // and, in shelves mode, the focused card + scroll.
+                int selected = list.getSelectedItemPosition();
                 int first = list.getFirstVisiblePosition();
-                View child = list.getChildAt(0);
-                int top = child == null ? 0 : child.getTop();
+                View selectedChild = selected >= first
+                        ? list.getChildAt(selected - first) : null;
+                int top = selectedChild == null ? 0
+                        : selectedChild.getTop();
+                View focus = getCurrentFocus();
+                boolean shelfFocus = !searchMode && focus != null
+                        && isDescendant(focus, shelvesBox);
+                final String focusId = shelfFocus
+                        && focus.getTag() instanceof String
+                        ? (String) focus.getTag() : null;
+                final int focusOrdinal = shelfFocus
+                        ? shelfCardOrdinal(focus) : -1;
+                final java.util.List<Integer> shelfScrollXs =
+                        shelfScrollPositions();
                 List<VideoItem> all = new ArrayList<VideoItem>();
                 for (int i = 0; i < adapter.getCount(); i++) {
                     all.add(adapter.getItem(i));
                 }
                 all.addAll(fresh);
                 adapter.setItems(all);
-                list.setSelectionFromTop(first, top);
+                list.setFocusable(adapter.getCount() > 0);
+                if (selected >= 0 && selected < adapter.getCount()) {
+                    list.setSelectionFromTop(selected, top);
+                } else if (adapter.getCount() > 0) {
+                    list.setSelectionFromTop(
+                            Math.min(first, adapter.getCount() - 1), 0);
+                }
                 if (!searchMode && shelvesScroll != null) {
-                    int scrollY = shelvesScroll.getScrollY();
+                    final int scrollY = shelvesScroll.getScrollY();
                     buildShelves(all);
                     shelvesScroll.post(new Runnable() {
                         @Override
                         public void run() {
                             shelvesScroll.scrollTo(0, scrollY);
+                            restoreShelfScrolls(shelfScrollXs);
+                            if (focusOrdinal >= 0) {
+                                View card = shelfCardAt(focusOrdinal,
+                                        focusId);
+                                if (card != null) {
+                                    card.requestFocus();
+                                }
+                            }
                         }
                     });
                 }
@@ -1066,6 +1234,79 @@ public final class MusicActivity extends Activity
                 }
             }
         });
+    }
+
+    /** Shelf cards in traversal order (tagged with their song id). */
+    private void collectShelfCards(View view, java.util.List<View> out) {
+        if (view == null) {
+            return;
+        }
+        if (view != shelvesBox && view.getTag() instanceof String
+                && view.isFocusable()) {
+            out.add(view);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                collectShelfCards(group.getChildAt(i), out);
+            }
+        }
+    }
+
+    private int shelfCardOrdinal(View card) {
+        java.util.List<View> cards = new java.util.ArrayList<View>();
+        collectShelfCards(shelvesBox, cards);
+        return cards.indexOf(card);
+    }
+
+    /** Equivalent card after a rebuild: same slot, else same song. */
+    private View shelfCardAt(int ordinal, String songId) {
+        java.util.List<View> cards = new java.util.ArrayList<View>();
+        collectShelfCards(shelvesBox, cards);
+        if (ordinal >= 0 && ordinal < cards.size()) {
+            return cards.get(ordinal);
+        }
+        if (songId != null) {
+            for (View card : cards) {
+                if (songId.equals(card.getTag())) {
+                    return card;
+                }
+            }
+        }
+        return firstShelfCard;
+    }
+
+    private java.util.List<Integer> shelfScrollPositions() {
+        java.util.List<Integer> positions =
+                new java.util.ArrayList<Integer>();
+        collectShelfScrolls(shelvesBox, positions, null);
+        return positions;
+    }
+
+    private void restoreShelfScrolls(java.util.List<Integer> positions) {
+        collectShelfScrolls(shelvesBox, null, positions);
+    }
+
+    private void collectShelfScrolls(View view,
+                                     java.util.List<Integer> save,
+                                     java.util.List<Integer> restore) {
+        if (view == null) {
+            return;
+        }
+        if (view instanceof HorizontalScrollView) {
+            HorizontalScrollView scroll = (HorizontalScrollView) view;
+            if (save != null) {
+                save.add(scroll.getScrollX());
+            } else if (restore != null && !restore.isEmpty()) {
+                scroll.scrollTo(restore.remove(0), 0);
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                collectShelfScrolls(group.getChildAt(i), save, restore);
+            }
+        }
     }
 
     private void showStatus(String message) {
@@ -1188,6 +1429,7 @@ public final class MusicActivity extends Activity
             player.setPlaybackSpeed(Settings.playbackSpeed(this));
         }
         refreshRateButtons();
+        refreshShelfNowPlaying();
         resumePositionMs = 0;
         final int generation = ++playGeneration;
         // Never two soundtracks at once: silence the watch page player.
@@ -1566,6 +1808,13 @@ public final class MusicActivity extends Activity
             final TextView active = lyricViews.get(index);
             active.setTextColor(Ui.TEXT);
             active.setTypeface(Typeface.DEFAULT_BOLD);
+            // While the user is reading/scrolling lyrics by hand,
+            // highlight moves but the scroll position is theirs.
+            if (lyricsScroll != null && (lyricsScroll.hasFocus()
+                    || System.currentTimeMillis()
+                            < lyricsManualUntilMs)) {
+                return;
+            }
             lyricsScroll.post(new Runnable() {
                 @Override
                 public void run() {
@@ -1666,8 +1915,9 @@ public final class MusicActivity extends Activity
         button.setLabel(label);
         button.setGlyphFraction(0.55f);
         button.setOnClickListener(listener);
+        int optionSize = Ui.dp(this, shortTv() ? 60 : tv ? 72 : 60);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                Ui.dp(this, tv ? 72 : 60), Ui.dp(this, tv ? 72 : 60));
+                optionSize, optionSize);
         params.setMargins(0, 0, Ui.dp(this, 4), 0);
         row.addView(button, params);
         return button;
@@ -2050,16 +2300,28 @@ public final class MusicActivity extends Activity
         LinearLayout box = dialogBox("Up next");
         final android.app.AlertDialog dialog =
                 new android.app.AlertDialog.Builder(this).setView(box).create();
-        if (queue.isEmpty()) {
-            box.addView(Ui.text(this, "Queue is empty.", 15,
-                    Ui.TEXT_SECONDARY, false));
-        }
         ScrollView queueScroll = new ScrollView(this);
         LinearLayout listBox = new LinearLayout(this);
         listBox.setOrientation(LinearLayout.VERTICAL);
         queueScroll.addView(listBox);
-        box.addView(queueScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 360)));
+        Button closeButton = null;
+        if (queue.isEmpty()) {
+            box.addView(Ui.text(this, "Queue is empty.", 15,
+                    Ui.TEXT_SECONDARY, false));
+            closeButton = Ui.button(this, "Close");
+            LinearLayout.LayoutParams closeParams = wrap();
+            closeParams.setMargins(0, Ui.dp(this, 12), 0, 0);
+            box.addView(closeButton, closeParams);
+            closeButton.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    Ui.safeDismiss(dialog);
+                }
+            });
+        } else {
+            box.addView(queueScroll, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Ui.dp(this, 360)));
+        }
         Button currentButton = null;
         for (int i = 0; i < queue.size(); i++) {
             final int index = i;
@@ -2081,7 +2343,8 @@ public final class MusicActivity extends Activity
                 }
             });
         }
-        showDialog(dialog, currentButton);
+        showDialog(dialog, currentButton != null
+                ? currentButton : closeButton);
         if (currentButton != null) {
             final Button target = currentButton;
             queueScroll.post(new Runnable() {
@@ -2485,6 +2748,15 @@ public final class MusicActivity extends Activity
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_DOWN
+                && lyricsScroll != null
+                && getCurrentFocus() == lyricsScroll
+                && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP
+                        || event.getKeyCode()
+                                == KeyEvent.KEYCODE_DPAD_DOWN)) {
+            // Manual lyrics scroll: auto-scroll stands down a while.
+            lyricsManualUntilMs = System.currentTimeMillis() + 8000;
+        }
+        if (event.getAction() == KeyEvent.ACTION_DOWN
                 && current != null) {
             switch (event.getKeyCode()) {
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
@@ -2537,6 +2809,27 @@ public final class MusicActivity extends Activity
     public void onBackPressed() {
         if (!wide && playerPanel.getVisibility() == View.VISIBLE) {
             showPlayerPanel(false);
+            return;
+        }
+        if (tv && searchMode) {
+            // Back from search results returns to the browse
+            // shelves instead of leaving Music.
+            searchMode = false;
+            if (searchField != null) {
+                searchField.setText("");
+            }
+            int chip = selectedChip >= 0 ? selectedChip : 0;
+            selectChip(chip);
+            if (list != null) {
+                list.setVisibility(View.GONE);
+            }
+            if (shelvesScroll != null) {
+                shelvesScroll.setVisibility(View.VISIBLE);
+            }
+            if (firstShelfCard != null) {
+                firstShelfCard.requestFocus();
+            }
+            loadSearch(chipQuery(chip), false);
             return;
         }
         super.onBackPressed();

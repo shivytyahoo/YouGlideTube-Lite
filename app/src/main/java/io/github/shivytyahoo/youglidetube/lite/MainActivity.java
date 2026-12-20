@@ -56,7 +56,7 @@ public final class MainActivity extends Activity
     private static final int MODE_NOTIF = 4;
     private static final int REQUEST_WEB_LOGIN = 7;
     private static final int REQUEST_DIAGNOSTICS_SAVE = 8;
-    private static final int MAX_ITEMS = 120;
+    private static final int MAX_ITEMS = 480;
 
     private boolean tv;
     private int mode = MODE_HOME;
@@ -152,6 +152,12 @@ public final class MainActivity extends Activity
         }
     };
     private EditText searchField;
+    private View focusInvoker;
+    private int loadMoreRetries;
+    private View exploreButton;
+    private boolean exploreBrowsing;
+    private String searchDraft = "";
+    private EditText searchDialogField;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -408,6 +414,7 @@ public final class MainActivity extends Activity
         ScrollView railScroll = new ScrollView(this);
         railScroll.setVerticalScrollBarEnabled(false);
         railScroll.setFocusable(false);
+        railScroll.setFocusableInTouchMode(false);
         LinearLayout railItems = new LinearLayout(this);
         railItems.setOrientation(LinearLayout.VERTICAL);
         // Focus-ring room so the ring never clips at the rail edge.
@@ -424,7 +431,8 @@ public final class MainActivity extends Activity
         railItems.addView(homeButton);
         railItems.addView(searchButton);
         railItems.addView(navButton("Shorts", "ShortsActivity"));
-        railItems.addView(navButton("Explore", null));
+        exploreButton = navButton("Explore", null);
+        railItems.addView(exploreButton);
         railItems.addView(subscriptionsButton);
         railItems.addView(notificationsButton);
         railItems.addView(navButton("Library", "LibraryActivity"));
@@ -634,7 +642,8 @@ public final class MainActivity extends Activity
         searchField.setTextSize(14);
         searchField.setSingleLine(true);
         searchField.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
-        searchField.setBackground(Ui.rounded(this, Ui.SURFACE, 20));
+        searchField.setBackground(Ui.focusableBackground(this,
+                Ui.SURFACE, 20));
         searchField.setPadding(Ui.dp(this, 14), Ui.dp(this, 6),
                 Ui.dp(this, 14), Ui.dp(this, 6));
         searchRow.addView(searchField, new LinearLayout.LayoutParams(
@@ -744,6 +753,7 @@ public final class MainActivity extends Activity
         box.addView(Ui.text(this, "More", 20, Ui.TEXT, true));
         ScrollView overflowScroll = new ScrollView(this);
         overflowScroll.setFocusable(false);
+        overflowScroll.setFocusableInTouchMode(false);
         overflowScroll.addView(box);
         final android.app.AlertDialog dialog =
                 new android.app.AlertDialog.Builder(this)
@@ -775,6 +785,7 @@ public final class MainActivity extends Activity
                     } else if ("History".equals(entry[1])) {
                         loadHistory();
                     } else if ("Explore".equals(entry[1])) {
+                        exploreBrowsing = true;
                         loadTopic("Trending", "trending videos today");
                     } else if ("About".equals(entry[1])) {
                         showAboutDialog();
@@ -1019,6 +1030,7 @@ public final class MainActivity extends Activity
     private void openScreen(String activityName) {
         miniInternalNav = true;
         if (activityName == null) {
+            exploreBrowsing = true;
             loadTopic("Trending", "trending videos today");
             return;
         }
@@ -1057,6 +1069,7 @@ public final class MainActivity extends Activity
             chip.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    exploreBrowsing = false;
                     if (topic[1] == null) {
                         loadHome();
                     } else {
@@ -1071,6 +1084,8 @@ public final class MainActivity extends Activity
         android.widget.HorizontalScrollView scroll =
                 new android.widget.HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         scroll.addView(chips);
         topicChips = scroll;
         updateTopicChipsVisibility();
@@ -1098,6 +1113,8 @@ public final class MainActivity extends Activity
 
     private void loadTopic(final String label, final String searchQuery) {
         final int seq = ++loadSeq;
+        focusInvoker = getCurrentFocus();
+        loadMoreRetries = 0;
         query = searchQuery;
         selectedTopic = label;
         retryAction = new Runnable() {
@@ -1121,8 +1138,8 @@ public final class MainActivity extends Activity
                 grid.setSelection(0);
                 if (page.videos.isEmpty()) {
                     showMessage("Nothing in " + label + " right now.", true);
-                } else if (tv) {
-                    grid.requestFocus();
+                } else {
+                    focusGridIfAllowed();
                 }
             }
 
@@ -1206,7 +1223,10 @@ public final class MainActivity extends Activity
         retryButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (retryAction != null) {
+                if (mode == MODE_NOTIF && !auth.signedIn()
+                        && notices.isEmpty()) {
+                    showSignInDialog();
+                } else if (retryAction != null) {
                     retryAction.run();
                 } else if (mode == MODE_SEARCH) {
                     loadSearch(query);
@@ -1381,7 +1401,13 @@ public final class MainActivity extends Activity
 
     private void refreshRailSelection() {
         if (tv) {
-            homeButton.setBackground(Ui.railBackground(this, mode == MODE_HOME));
+            homeButton.setBackground(Ui.railBackground(this,
+                    mode == MODE_HOME
+                            || (topicBrowsing && !exploreBrowsing)));
+            if (exploreButton != null) {
+                exploreButton.setBackground(Ui.railBackground(this,
+                        exploreBrowsing && mode == MODE_SEARCH));
+            }
             subscriptionsButton.setBackground(
                     Ui.railBackground(this, mode == MODE_SUBS));
             historyButton.setBackground(Ui.railBackground(this, mode == MODE_HISTORY));
@@ -1393,8 +1419,8 @@ public final class MainActivity extends Activity
                 notificationsButton.setBackground(Ui.railBackground(
                         this, mode == MODE_NOTIF));
             }
-            searchButton.setBackground(
-                    Ui.railBackground(this, mode == MODE_SEARCH));
+            searchButton.setBackground(Ui.railBackground(this,
+                    mode == MODE_SEARCH && !topicBrowsing));
         }
         for (IconButton button : bottomNavButtons) {
             String label = (String) button.getTag();
@@ -1454,7 +1480,13 @@ public final class MainActivity extends Activity
         devParams.setMargins(0, Ui.dp(this, 16), 0, Ui.dp(this, 14));
         box.addView(developer, devParams);
 
-        final AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+        // Scrollable so Close stays reachable on a 540dp TV.
+        ScrollView aboutScroll = new ScrollView(this);
+        aboutScroll.setFocusable(false);
+        aboutScroll.setFocusableInTouchMode(false);
+        aboutScroll.addView(box);
+        final AlertDialog dialog = new AlertDialog.Builder(this)
+                .setView(aboutScroll).create();
         Button github = Ui.button(this, "GitHub: github.com/shivytyahoo");
         github.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1520,8 +1552,14 @@ public final class MainActivity extends Activity
         final TextView logView = Ui.text(this, report[0], 12,
                 Ui.TEXT_SECONDARY, false);
         logView.setTextIsSelectable(true);
+        logView.setFocusable(false);
+        logView.setFocusableInTouchMode(false);
         ScrollView scroll = new ScrollView(this);
+        // Reading area with a visible ring, not an invisible stop.
         scroll.setFocusable(true);
+        scroll.setFocusableInTouchMode(false);
+        scroll.setBackground(Ui.focusableBackground(this,
+                Ui.SURFACE, 12));
         scroll.addView(logView);
         LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
                 Ui.dp(this, tv ? 640 : 320), Ui.dp(this, 320));
@@ -1627,6 +1665,10 @@ public final class MainActivity extends Activity
     }
 
     private void showSearchDialog() {
+        showSearchDialog(searchDraft);
+    }
+
+    private void showSearchDialog(String initialQuery) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackground(Ui.dialogBackground(this));
@@ -1634,12 +1676,17 @@ public final class MainActivity extends Activity
         box.setPadding(pad, pad, pad, pad);
         box.addView(Ui.text(this, "Search", 20, Ui.TEXT, true));
         final EditText field = new EditText(this);
+        searchDialogField = field;
+        if (initialQuery != null && !initialQuery.isEmpty()) {
+            field.setText(initialQuery);
+            field.setSelection(initialQuery.length());
+        }
         field.setHint("Type to search");
         field.setHintTextColor(Ui.TEXT_SECONDARY);
         field.setTextColor(Ui.TEXT);
         field.setSingleLine(true);
         field.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
-        field.setBackground(Ui.rounded(this, Ui.SURFACE, 12));
+        field.setBackground(Ui.focusableBackground(this, Ui.SURFACE, 12));
         field.setPadding(Ui.dp(this, 14), Ui.dp(this, 12),
                 Ui.dp(this, 14), Ui.dp(this, 12));
         LinearLayout.LayoutParams fieldParams = new LinearLayout.LayoutParams(
@@ -1650,6 +1697,7 @@ public final class MainActivity extends Activity
         suggest.setOrientation(LinearLayout.VERTICAL);
         ScrollView suggestScroll = new ScrollView(this);
         suggestScroll.setFocusable(false);
+        suggestScroll.setFocusableInTouchMode(false);
         suggestScroll.addView(suggest);
         box.addView(suggestScroll, new LinearLayout.LayoutParams(
                 Ui.dp(this, 520), Ui.dp(this, 260)));
@@ -1674,6 +1722,7 @@ public final class MainActivity extends Activity
 
         ScrollView dialogScroll = new ScrollView(this);
         dialogScroll.setFocusable(false);
+        dialogScroll.setFocusableInTouchMode(false);
         dialogScroll.addView(box);
         final AlertDialog dialog = new AlertDialog.Builder(this)
                 .setView(dialogScroll).create();
@@ -1711,6 +1760,7 @@ public final class MainActivity extends Activity
             public void onClick(View v) {
                 String text = field.getText().toString().trim();
                 if (!text.isEmpty()) {
+                    searchDraft = text;
                     Ui.safeDismiss(dialog);
                     loadSearch(text);
                 } else {
@@ -1722,12 +1772,11 @@ public final class MainActivity extends Activity
         filters.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String text = field.getText().toString().trim();
-                if (!text.isEmpty()) {
-                    query = text;
-                }
+                // Keep the typed query exactly as typed; Back from
+                // filters returns here with it intact.
+                searchDraft = field.getText().toString().trim();
                 Ui.safeDismiss(dialog);
-                showSearchFilters();
+                showSearchFilters(true);
             }
         });
         clearHistory.setOnClickListener(new View.OnClickListener() {
@@ -1761,6 +1810,7 @@ public final class MainActivity extends Activity
         }
         renderSuggest[0].run();
         field.requestFocus();
+        showKeyboard(field);
     }
 
     private interface SuggestionPick {
@@ -1797,6 +1847,15 @@ public final class MainActivity extends Activity
                     box.removeAllViews();
                     box.setVisibility(View.GONE);
                     toast("Search history cleared");
+                    // This button just removed itself: focus goes
+                    // back to the search field, not nowhere.
+                    EditText target = searchDialogField != null
+                            && searchDialogField.isShown()
+                            ? searchDialogField : searchField;
+                    if (target != null) {
+                        target.requestFocus();
+                        showKeyboard(target);
+                    }
                 }
             });
             header.addView(clear);
@@ -1895,6 +1954,7 @@ public final class MainActivity extends Activity
         mode = newMode;
         if (newMode != MODE_SEARCH) {
             topicBrowsing = false;
+            exploreBrowsing = false;
         }
         if (newMode == MODE_HOME) {
             selectedTopic = "All";
@@ -1946,9 +2006,8 @@ public final class MainActivity extends Activity
                 loadHome();
             }
         };
-        if (tv) {
-            grid.requestFocus();
-        }
+        focusInvoker = getCurrentFocus();
+        focusGridIfAllowed();
         return true;
     }
 
@@ -1959,6 +2018,12 @@ public final class MainActivity extends Activity
         }
         subsCollapsed = getSharedPreferences("lite_prefs", MODE_PRIVATE)
                 .getBoolean("subs_strip_collapsed", false);
+        // Rebuilds (collapse toggle, fresh load) keep the focused
+        // control: remember its index among the strip's focusables.
+        java.util.List<View> beforeFocusables =
+                new java.util.ArrayList<View>();
+        collectFocusables(subsStrip, beforeFocusables);
+        int focusedIndex = beforeFocusables.indexOf(getCurrentFocus());
         subsStrip.removeAllViews();
         subsStrip.setVisibility(View.VISIBLE);
         subsStrip.setPadding(Ui.dp(this, tv ? 6 : 16), Ui.dp(this, 2),
@@ -2002,6 +2067,7 @@ public final class MainActivity extends Activity
         titleRow.addView(gridToggle, topIconParams(true));
         subsStrip.addView(titleRow);
         if (subsCollapsed) {
+            restoreSubsFocus(focusedIndex);
             return;
         }
         LinearLayout row = new LinearLayout(this);
@@ -2055,8 +2121,10 @@ public final class MainActivity extends Activity
                 new android.widget.HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         scroll.addView(row);
         subsStrip.addView(scroll);
+        restoreSubsFocus(focusedIndex);
         // Real Shorts only (<= 60s or tagged); otherwise an honest label.
         java.util.List<VideoItem> shorts =
                 new java.util.ArrayList<VideoItem>();
@@ -2136,8 +2204,41 @@ public final class MainActivity extends Activity
                 new android.widget.HorizontalScrollView(this);
         shortsScroll.setHorizontalScrollBarEnabled(false);
         shortsScroll.setFocusable(false);
+        shortsScroll.setFocusableInTouchMode(false);
         shortsScroll.addView(shortsRow);
         subsStrip.addView(shortsScroll);
+        restoreSubsFocus(focusedIndex);
+    }
+
+    private static void collectFocusables(View root,
+                                          java.util.List<View> out) {
+        if (root == null || root.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (root.isFocusable()
+                && !(root instanceof android.widget.ScrollView)
+                && !(root instanceof android.widget
+                        .HorizontalScrollView)) {
+            out.add(root);
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                collectFocusables(group.getChildAt(i), out);
+            }
+        }
+    }
+
+    private void restoreSubsFocus(int focusedIndex) {
+        if (!tv || focusedIndex < 0) {
+            return;
+        }
+        java.util.List<View> now = new java.util.ArrayList<View>();
+        collectFocusables(subsStrip, now);
+        if (!now.isEmpty()) {
+            now.get(Math.min(focusedIndex, now.size() - 1))
+                    .requestFocus();
+        }
     }
 
     private static boolean looksLikeShort(VideoItem item) {
@@ -2186,9 +2287,16 @@ public final class MainActivity extends Activity
             spinner.setVisibility(View.GONE);
         }
         messageText.setText(message);
-        retryButton.setVisibility(retry ? View.VISIBLE : View.GONE);
+        // Empty states are not dead ends: always a focusable action.
+        boolean signIn = mode == MODE_NOTIF && !auth.signedIn()
+                && notices.isEmpty();
+        retryButton.setText(signIn ? "Sign in"
+                : retry ? "Retry" : "Refresh");
+        retryButton.setVisibility(View.VISIBLE);
         messageBox.setVisibility(View.VISIBLE);
-        if (tv && retry) {
+        View focus = getCurrentFocus();
+        if (tv && (mayMoveFocus() || focus == grid
+                || focus == notifList)) {
             retryButton.requestFocus();
         }
     }
@@ -2214,6 +2322,7 @@ public final class MainActivity extends Activity
         box.addView(heading);
         ScrollView scroll = new ScrollView(this);
         scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         scroll.addView(box);
         final android.app.AlertDialog dialog =
                 new android.app.AlertDialog.Builder(this).setView(scroll)
@@ -2281,6 +2390,7 @@ public final class MainActivity extends Activity
         box.addView(Ui.text(this, "Save to playlist", 18, Ui.TEXT, true));
         ScrollView scroll = new ScrollView(this);
         scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         scroll.addView(box);
         final android.app.AlertDialog dialog =
                 new android.app.AlertDialog.Builder(this).setView(scroll)
@@ -2358,7 +2468,7 @@ public final class MainActivity extends Activity
         field.setHintTextColor(Ui.TEXT_SECONDARY);
         field.setTextColor(Ui.TEXT);
         field.setSingleLine(true);
-        field.setBackground(Ui.rounded(this, Ui.SURFACE, 12));
+        field.setBackground(Ui.focusableBackground(this, Ui.SURFACE, 12));
         field.setPadding(Ui.dp(this, 14), Ui.dp(this, 10),
                 Ui.dp(this, 14), Ui.dp(this, 10));
         LinearLayout.LayoutParams fieldParams = new LinearLayout.LayoutParams(
@@ -2401,14 +2511,116 @@ public final class MainActivity extends Activity
                     Ui.color(android.graphics.Color.TRANSPARENT));
         }
         field.requestFocus();
+        showKeyboard(field);
     }
 
     private void toast(String message) {
         Ui.safeToast(MainActivity.this, message, android.widget.Toast.LENGTH_SHORT);
     }
 
+    /** Async results may only move focus the user has not parked. */
+    private boolean mayMoveFocus() {
+        View focus = getCurrentFocus();
+        return focus == null || !focus.isShown()
+                || !focus.isAttachedToWindow() || focus == focusInvoker;
+    }
+
+    private void focusGridIfAllowed() {
+        if (tv && (mayMoveFocus() || getCurrentFocus() == grid)) {
+            grid.requestFocus();
+        }
+    }
+
+    private static boolean isDescendantOf(View view, View ancestor) {
+        View node = view;
+        while (node != null) {
+            if (node == ancestor) {
+                return true;
+            }
+            android.view.ViewParent parent = node.getParent();
+            node = parent instanceof View ? (View) parent : null;
+        }
+        return false;
+    }
+
+    private void showKeyboard(final EditText field) {
+        if (!tv) {
+            return;
+        }
+        field.post(new Runnable() {
+            @Override
+            public void run() {
+                field.requestFocus();
+                android.view.inputmethod.InputMethodManager imm =
+                        (android.view.inputmethod.InputMethodManager)
+                                getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(field,
+                            android.view.inputmethod
+                                    .InputMethodManager.SHOW_IMPLICIT);
+                }
+            }
+        });
+    }
+
+    /**
+     * After an append/error the user may already sit at the bottom,
+     * so no scroll event will fire again. Re-invoke load-more while
+     * still near the end, bounded against dead continuations and
+     * pages of duplicates.
+     */
+    private void maybeLoadMoreAgain(boolean freshAppended) {
+        if (freshAppended) {
+            loadMoreRetries = 0;
+        }
+        if (continuation == null || loadingMore || loading
+                || loadMoreRetries >= 3) {
+            return;
+        }
+        android.widget.AbsListView active = mode == MODE_NOTIF
+                ? notifList : grid;
+        if (active == null || active.getAdapter() == null) {
+            return;
+        }
+        int total = active.getAdapter().getCount();
+        int threshold = mode == MODE_NOTIF ? 4 : 8;
+        if (total >= MAX_ITEMS
+                || active.getLastVisiblePosition()
+                        < total - threshold) {
+            return;
+        }
+        loadMoreRetries++;
+        if (freshAppended) {
+            loadMore();
+        } else {
+            final int seq = loadSeq;
+            final int forMode = mode;
+            active.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isFinishing() && !isDestroyed()
+                            && seq == loadSeq && mode == forMode
+                            && continuation != null && !loadingMore) {
+                        loadMore();
+                    }
+                }
+            }, 800);
+        }
+    }
+
+    private void loadMoreFailed(String token) {
+        continuation = token;
+        if (loadMoreRetries >= 3) {
+            toast("Could not load more.");
+        } else {
+            maybeLoadMoreAgain(false);
+        }
+    }
+
     private void loadHome() {
         final int seq = ++loadSeq;
+        focusInvoker = getCurrentFocus();
+        loadMoreRetries = 0;
         hideSuggestions();
         setMode(MODE_HOME, "Home");
         retryAction = new Runnable() {
@@ -2466,9 +2678,7 @@ public final class MainActivity extends Activity
             showMessage("No videos returned yet.", true);
         } else {
             messageBox.setVisibility(View.GONE);
-            if (tv) {
-                grid.requestFocus();
-            }
+            focusGridIfAllowed();
         }
     }
 
@@ -2596,6 +2806,8 @@ public final class MainActivity extends Activity
 
     private void loadSearch(final String text) {
         final int seq = ++loadSeq;
+        focusInvoker = getCurrentFocus();
+        loadMoreRetries = 0;
         query = text;
         topicBrowsing = false;
         selectedTopic = "";
@@ -2658,8 +2870,8 @@ public final class MainActivity extends Activity
             seeds.add("comedy videos");
             seeds.add("movie trailers");
             seeds.add("news today");
-            String seed = seeds.get((adapter.getCount() / 20)
-                    % seeds.size());
+            String seed = seeds.get((adapter.getCount() / 20
+                    + loadMoreRetries) % seeds.size());
             if (!seed.endsWith("videos") && !seed.contains(" ")) {
                 seed = seed + " videos";
             }
@@ -2674,15 +2886,17 @@ public final class MainActivity extends Activity
                     java.util.List<VideoItem> fresh =
                             dedupeFresh(page.videos);
                     adapter.addItems(fresh);
-                    continuation = fresh.isEmpty() ? null : token;
+                    // A seed page of duplicates must not end the
+                    // feed while a continuation exists.
+                    continuation = token;
+                    maybeLoadMoreAgain(!fresh.isEmpty());
                 }
 
                 @Override
                 public void onError(String message) {
                     loadingMore = false;
                     if (seq == loadSeq && mode == forMode) {
-                        continuation = token;
-                        toast("Could not load more. Scroll to retry.");
+                        loadMoreFailed(token);
                     }
                 }
             });
@@ -2697,15 +2911,17 @@ public final class MainActivity extends Activity
                     return;
                 }
                 continuation = page.continuation;
-                adapter.addItems(dedupeFresh(page.videos));
+                java.util.List<VideoItem> fresh =
+                        dedupeFresh(page.videos);
+                adapter.addItems(fresh);
+                maybeLoadMoreAgain(!fresh.isEmpty());
             }
 
             @Override
             public void onError(String message) {
                 loadingMore = false;
                 if (seq == loadSeq && mode == forMode) {
-                    continuation = token;
-                    toast("Could not load more. Scroll to retry.");
+                    loadMoreFailed(token);
                 }
             }
         });
@@ -2748,7 +2964,10 @@ public final class MainActivity extends Activity
                                 return;
                             }
                             continuation = page.continuation;
-                            adapter.addItems(dedupeFresh(page.videos));
+                            java.util.List<VideoItem> fresh =
+                                    dedupeFresh(page.videos);
+                            adapter.addItems(fresh);
+                            maybeLoadMoreAgain(!fresh.isEmpty());
                         }
                     });
                 } catch (final Exception e) {
@@ -2757,9 +2976,7 @@ public final class MainActivity extends Activity
                         public void run() {
                             loadingMore = false;
                             if (seq == loadSeq && mode == forMode) {
-                                continuation = token;
-                                toast("Could not load more. "
-                                        + "Scroll to retry.");
+                                loadMoreFailed(token);
                             }
                         }
                     });
@@ -2794,8 +3011,12 @@ public final class MainActivity extends Activity
                         if (videos.isEmpty()) {
                             videos.addAll(result.shorts);
                         }
+                        boolean fresh = true;
                         if (append) {
-                            adapter.addItems(dedupeFresh(videos));
+                            java.util.List<VideoItem> deduped =
+                                    dedupeFresh(videos);
+                            fresh = !deduped.isEmpty();
+                            adapter.addItems(deduped);
                         } else {
                             adapter.setItems(videos);
                             grid.setSelection(0);
@@ -2808,9 +3029,18 @@ public final class MainActivity extends Activity
                                     false);
                         } else if (!append) {
                             messageBox.setVisibility(View.GONE);
-                            if (tv && !videos.isEmpty()) {
-                                grid.requestFocus();
+                            if (!videos.isEmpty()) {
+                                focusGridIfAllowed();
+                            } else if (tv && mayMoveFocus()) {
+                                // Only channels/playlists: land on
+                                // the mixed shelf, not an empty grid.
+                                View shelf = Ui.firstFocusable(modeBar);
+                                if (shelf != null) {
+                                    shelf.requestFocus();
+                                }
                             }
+                        } else {
+                            maybeLoadMoreAgain(fresh);
                         }
                     }
 
@@ -2824,8 +3054,7 @@ public final class MainActivity extends Activity
                         }
                         showLoading(false);
                         if (append) {
-                            continuation = token;
-                            toast("Could not load more. Scroll to retry.");
+                            loadMoreFailed(token);
                         } else {
                             showMessage("Search failed.\n" + message, true);
                         }
@@ -2856,6 +3085,8 @@ public final class MainActivity extends Activity
             chip.setBackground(Ui.chipBackground(this, false));
             chip.setTextColor(Ui.TEXT);
             chip.setSingleLine(true);
+            chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            chip.setMaxWidth(Ui.dp(this, tv ? 360 : 240));
             LinearLayout.LayoutParams params = wrap();
             params.setMargins(0, 0, Ui.dp(this, 8), 0);
             chip.setOnClickListener(new View.OnClickListener() {
@@ -2880,6 +3111,8 @@ public final class MainActivity extends Activity
             chip.setBackground(Ui.chipBackground(this, false));
             chip.setTextColor(Ui.TEXT);
             chip.setSingleLine(true);
+            chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            chip.setMaxWidth(Ui.dp(this, tv ? 360 : 240));
             LinearLayout.LayoutParams params = wrap();
             params.setMargins(0, 0, Ui.dp(this, 8), 0);
             chip.setOnClickListener(new View.OnClickListener() {
@@ -2911,6 +3144,8 @@ public final class MainActivity extends Activity
             chip.setBackground(Ui.chipBackground(this, false));
             chip.setTextColor(Ui.TEXT);
             chip.setSingleLine(true);
+            chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            chip.setMaxWidth(Ui.dp(this, tv ? 360 : 240));
             LinearLayout.LayoutParams params = wrap();
             params.setMargins(0, 0, Ui.dp(this, 8), 0);
             chip.setOnClickListener(new View.OnClickListener() {
@@ -2925,6 +3160,7 @@ public final class MainActivity extends Activity
                 new android.widget.HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         scroll.addView(row);
         modeBar.addView(scroll);
     }
@@ -2944,6 +3180,10 @@ public final class MainActivity extends Activity
     }
 
     private void showSearchFilters() {
+        showSearchFilters(false);
+    }
+
+    private void showSearchFilters(final boolean fromSearchDialog) {
         final io.github.shivytyahoo.youglidetube.lite.core.SearchApi.Filter f =
                 searchFilter;
         String[] typeNames = {"All", "Videos", "Shorts", "Channels",
@@ -2990,6 +3230,7 @@ public final class MainActivity extends Activity
         box.addView(activeLabel);
         ScrollView scroll = new ScrollView(this);
         scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         scroll.addView(box);
         final android.app.AlertDialog dialog =
                 new android.app.AlertDialog.Builder(this).setView(scroll)
@@ -3058,7 +3299,7 @@ public final class MainActivity extends Activity
                         ? "View count" : "Relevance"));
             }
         });
-        sort.setOnClickListener(new View.OnClickListener() {
+        View.OnClickListener sortClick = new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 f.sort = f.sort == io.github.shivytyahoo.youglidetube.lite.core
@@ -3070,6 +3311,20 @@ public final class MainActivity extends Activity
                 for (Runnable refresh : refreshers) {
                     refresh.run();
                 }
+            }
+        };
+        sort.setOnClickListener(sortClick);
+        sort.setOnKeyListener(new View.OnKeyListener() {
+            @Override
+            public boolean onKey(View v, int keyCode, KeyEvent event) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN
+                        && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                                || keyCode
+                                        == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                    sortClick.onClick(v);
+                    return true;
+                }
+                return false;
             }
         });
         final String[] featureNames = {"HD", "4K", "HDR", "Subtitles"};
@@ -3107,6 +3362,27 @@ public final class MainActivity extends Activity
                     }
                 }
             });
+            toggle.setOnKeyListener(new View.OnKeyListener() {
+                @Override
+                public boolean onKey(View v, int keyCode,
+                                     KeyEvent event) {
+                    if (event.getAction() != KeyEvent.ACTION_DOWN) {
+                        return false;
+                    }
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                        f.features.remove(feature);
+                    } else if (keyCode
+                            == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                        f.features.add(feature);
+                    } else {
+                        return false;
+                    }
+                    for (Runnable refresh : refreshers) {
+                        refresh.run();
+                    }
+                    return true;
+                }
+            });
         }
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -3140,19 +3416,39 @@ public final class MainActivity extends Activity
         apply.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String text = query == null ? "" : query.trim();
-                if (text.isEmpty() && searchField != null) {
-                    text = searchField.getText().toString().trim();
-                }
+                // Only what the user typed in the field that opened
+                // filters; never a stale earlier query.
+                String text = fromSearchDialog ? searchDraft
+                        : searchField != null
+                                ? searchField.getText().toString()
+                                        .trim() : "";
                 if (text.isEmpty()) {
                     toast("Type a search first, then apply filters");
+                    if (fromSearchDialog) {
+                        Ui.safeDismiss(dialog);
+                        showSearchDialog(searchDraft);
+                    }
                     return;
                 }
+                searchDraft = text;
                 Ui.safeDismiss(dialog);
                 updateFilterIndicator();
                 loadSearch(text);
             }
         });
+        if (fromSearchDialog) {
+            dialog.setOnCancelListener(
+                    new android.content.DialogInterface
+                            .OnCancelListener() {
+                        @Override
+                        public void onCancel(
+                                android.content.DialogInterface d) {
+                            // Back from filters: return to search
+                            // with the typed query intact.
+                            showSearchDialog(searchDraft);
+                        }
+                    });
+        }
         for (Runnable refresh : refreshers) {
             refresh.run();
         }
@@ -3207,10 +3503,32 @@ public final class MainActivity extends Activity
                 onChange.run();
             }
         });
+        button.setOnKeyListener(new View.OnKeyListener() {
+            @Override
+            public boolean onKey(View v, int keyCode, KeyEvent event) {
+                if (event.getAction() != KeyEvent.ACTION_DOWN) {
+                    return false;
+                }
+                if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                    index[0] = (index[0] - 1 + values.length)
+                            % values.length;
+                } else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    index[0] = (index[0] + 1) % values.length;
+                } else {
+                    return false;
+                }
+                access.set(values[index[0]]);
+                button.setText(label + ": " + names[index[0]]);
+                onChange.run();
+                return true;
+            }
+        });
     }
 
     private void loadHistory() {
         final int seq = ++loadSeq;
+        focusInvoker = getCurrentFocus();
+        loadMoreRetries = 0;
         retryAction = new Runnable() {
             @Override
             public void run() {
@@ -3235,9 +3553,7 @@ public final class MainActivity extends Activity
                         + "Videos you play will show up here.", false);
             } else {
                 messageBox.setVisibility(View.GONE);
-                if (tv) {
-                    grid.requestFocus();
-                }
+                focusGridIfAllowed();
             }
             return;
         }
@@ -3270,9 +3586,7 @@ public final class MainActivity extends Activity
                                             + "up here.", false);
                                 } else {
                                     messageBox.setVisibility(View.GONE);
-                                    if (tv) {
-                                        grid.requestFocus();
-                                    }
+                                    focusGridIfAllowed();
                                 }
                             }
 
@@ -3311,8 +3625,10 @@ public final class MainActivity extends Activity
                                     return;
                                 }
                                 continuation = result.page.continuation;
-                                adapter.addItems(
-                                        dedupeFresh(result.page.videos));
+                                java.util.List<VideoItem> fresh =
+                                        dedupeFresh(result.page.videos);
+                                adapter.addItems(fresh);
+                                maybeLoadMoreAgain(!fresh.isEmpty());
                             }
 
                             @Override
@@ -3320,9 +3636,7 @@ public final class MainActivity extends Activity
                                 loadingMore = false;
                                 if (seq == loadSeq
                                         && mode == MODE_HISTORY) {
-                                    continuation = token;
-                                    toast("Could not load more. "
-                                            + "Scroll to retry.");
+                                    loadMoreFailed(token);
                                 }
                             }
                         });
@@ -3442,6 +3756,8 @@ public final class MainActivity extends Activity
 
     private void loadSubscriptions() {
         final int seq = ++loadSeq;
+        focusInvoker = getCurrentFocus();
+        loadMoreRetries = 0;
         retryAction = new Runnable() {
             @Override
             public void run() {
@@ -3463,9 +3779,7 @@ public final class MainActivity extends Activity
                     showMessage("No subscription videos yet.", true);
                 } else {
                     messageBox.setVisibility(View.GONE);
-                    if (tv) {
-                        grid.requestFocus();
-                    }
+                    focusGridIfAllowed();
                 }
             }
 
@@ -3481,6 +3795,8 @@ public final class MainActivity extends Activity
     // -------------------------------------------------------- notifications
 
     private void loadNotifications() {
+        focusInvoker = getCurrentFocus();
+        loadMoreRetries = 0;
         final int gen = ++notifGen;
         loadSeq++;
         retryAction = new Runnable() {
@@ -3611,7 +3927,10 @@ public final class MainActivity extends Activity
                                     return;
                                 }
                                 continuation = page.continuation;
+                                int before = notices.size();
                                 appendNotices(page.notices);
+                                maybeLoadMoreAgain(
+                                        notices.size() > before);
                             }
 
                             @Override
@@ -3619,16 +3938,16 @@ public final class MainActivity extends Activity
                                 loadingMore = false;
                                 if (gen == notifGen
                                         && mode == MODE_NOTIF) {
-                                    continuation = token;
-                                    toast("Could not load more. "
-                                            + "Scroll to retry.");
+                                    loadMoreFailed(token);
                                 }
                             }
                         });
     }
 
     private void focusFirstUnread() {
-        if (!tv || notifList == null) {
+        if (!tv || notifList == null
+                || !(mayMoveFocus()
+                        || getCurrentFocus() == notifList)) {
             return;
         }
         int first = 0;
@@ -3821,6 +4140,9 @@ public final class MainActivity extends Activity
                 }
                 notifAdapter.notifyDataSetChanged();
                 refreshBadgeFromInbox();
+                if (notices.isEmpty()) {
+                    showMessage("No notifications.", false);
+                }
                 if (!notice.videoId.isEmpty()) {
                     VideoItem item = new VideoItem(notice.videoId,
                             notice.title, "", "", "");
@@ -3835,6 +4157,9 @@ public final class MainActivity extends Activity
                     intent.putExtra(ChannelActivity.EXTRA_CHANNEL_AVATAR,
                             "");
                     startActivity(intent);
+                } else {
+                    toast("This notification has no video or channel "
+                            + "to open. Marked as read.");
                 }
             }
         });
@@ -3844,23 +4169,7 @@ public final class MainActivity extends Activity
                     public boolean onItemLongClick(AdapterView<?> parent,
                                                    View view, int position,
                                                    long id) {
-                        io.github.shivytyahoo.youglidetube.lite.core
-                                .AccountExtras.Notice notice =
-                                notices.get(position);
-                        if (notice.id.startsWith("local:")) {
-                            io.github.shivytyahoo.youglidetube.lite.core
-                                    .NotificationsCheck.dismiss(
-                                            MainActivity.this,
-                                            notice.videoId);
-                        } else {
-                            io.github.shivytyahoo.youglidetube.lite.core
-                                    .AccountExtras.dismissNotice(
-                                            MainActivity.this, notice.id);
-                        }
-                        notices.remove(position);
-                        notifAdapter.notifyDataSetChanged();
-                        refreshBadgeFromInbox();
-                        toast("Notification dismissed");
+                        dismissNoticeAt(position);
                         return true;
                     }
                 });
@@ -3880,6 +4189,30 @@ public final class MainActivity extends Activity
             }
         });
         return list;
+    }
+
+    private void dismissNoticeAt(int position) {
+        if (position < 0 || position >= notices.size()) {
+            return;
+        }
+        io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
+                .Notice notice = notices.get(position);
+        if (notice.id.startsWith("local:")) {
+            io.github.shivytyahoo.youglidetube.lite.core
+                    .NotificationsCheck.dismiss(this, notice.videoId);
+        } else {
+            io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
+                    .dismissNotice(this, notice.id);
+        }
+        notices.remove(position);
+        if (notifAdapter != null) {
+            notifAdapter.notifyDataSetChanged();
+        }
+        refreshBadgeFromInbox();
+        toast("Notification dismissed");
+        if (notices.isEmpty()) {
+            showMessage("No notifications.", false);
+        }
     }
 
     // ------------------------------------------- browse page parsing (own)
@@ -4333,8 +4666,16 @@ public final class MainActivity extends Activity
         box.addView(cancel, cancelParams);
 
         final AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
-        dialog.setCancelable(false);
+        dialog.setCancelable(true);
         final boolean[] cancelled = new boolean[]{false};
+        dialog.setOnCancelListener(
+                new android.content.DialogInterface.OnCancelListener() {
+                    @Override
+                    public void onCancel(
+                            android.content.DialogInterface d) {
+                        cancelled[0] = true; // Back means Cancel
+                    }
+                });
         cancel.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -4442,8 +4783,8 @@ public final class MainActivity extends Activity
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
-                                statusView.setText(
-                                        "Code expired. Close and try again.");
+                                statusView.setText("Code expired. "
+                                        + "Press Cancel and try again.");
                             }
                         });
                     }
@@ -5101,6 +5442,55 @@ public final class MainActivity extends Activity
 
     // -------------------------------------------------------------- D-pad
 
+    /**
+     * First visible content control Right-from-rail should land on:
+     * Retry over a message, then topic chips / mode bar (mixed
+     * shelf, clear/refresh) / subs strip, then the list itself.
+     */
+    private View contentEntryFocus() {
+        if (messageBox != null
+                && messageBox.getVisibility() == View.VISIBLE) {
+            return retryButton;
+        }
+        if (topicChips != null
+                && topicChips.getVisibility() == View.VISIBLE) {
+            for (Button chip : topicChipButtons) {
+                if (selectedTopic != null
+                        && selectedTopic.equals(chip.getTag())) {
+                    return chip;
+                }
+            }
+            View chip = Ui.firstFocusable(topicChips);
+            if (chip != null) {
+                return chip;
+            }
+        }
+        if (modeBar != null
+                && modeBar.getVisibility() == View.VISIBLE) {
+            View control = Ui.firstFocusable(modeBar);
+            if (control != null) {
+                return control;
+            }
+        }
+        if (subsStrip != null
+                && subsStrip.getVisibility() == View.VISIBLE) {
+            View control = Ui.firstFocusable(subsStrip);
+            if (control != null) {
+                return control;
+            }
+        }
+        if (mode == MODE_NOTIF && notifList != null
+                && notifList.getVisibility() == View.VISIBLE
+                && !notices.isEmpty()) {
+            return notifList;
+        }
+        if (grid != null && grid.getVisibility() == View.VISIBLE
+                && adapter.getCount() > 0) {
+            return grid;
+        }
+        return Ui.firstFocusable(findViewById(android.R.id.content));
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         // Long-press OK on a focused card opens the video menu
@@ -5116,9 +5506,49 @@ public final class MainActivity extends Activity
                 return true;
             }
         }
+        if (tv && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 1
+                && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
+                        || event.getKeyCode() == KeyEvent.KEYCODE_ENTER)
+                && getCurrentFocus() == notifList) {
+            int selected = notifList.getSelectedItemPosition();
+            if (selected >= 0 && selected < notices.size()) {
+                dismissNoticeAt(selected);
+                return true;
+            }
+        }
         if (tv && event.getAction() == KeyEvent.ACTION_DOWN) {
             View focus = getCurrentFocus();
             int code = event.getKeyCode();
+            if (focus == null && (code == KeyEvent.KEYCODE_DPAD_LEFT
+                    || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                    || code == KeyEvent.KEYCODE_DPAD_UP
+                    || code == KeyEvent.KEYCODE_DPAD_DOWN
+                    || code == KeyEvent.KEYCODE_DPAD_CENTER
+                    || code == KeyEvent.KEYCODE_ENTER)) {
+                // Focus fell out of the window (dialog dismiss,
+                // list refresh): first key puts a visible
+                // selection back on the active content, never an
+                // empty grid behind a message.
+                View target;
+                if (messageBox != null && messageBox.getVisibility()
+                        == View.VISIBLE) {
+                    target = retryButton;
+                } else if (mode == MODE_NOTIF && notifList != null
+                        && !notices.isEmpty()) {
+                    target = notifList;
+                } else if (grid != null
+                        && grid.getVisibility() == View.VISIBLE
+                        && adapter.getCount() > 0) {
+                    target = grid;
+                } else {
+                    target = contentEntryFocus();
+                }
+                if (target != null) {
+                    target.requestFocus();
+                    return true;
+                }
+            }
             // Left edge of the grid goes back to the rail.
             if (code == KeyEvent.KEYCODE_DPAD_LEFT && focus == grid) {
                 int columns = grid.getNumColumns();
@@ -5133,12 +5563,17 @@ public final class MainActivity extends Activity
                     return true;
                 }
             }
-            // Right from ANY rail button enters the grid (navButton
-            // items included - they used to be a dead end).
+            // Right from ANY rail button enters the content
+            // (navButton items included - they used to be a dead
+            // end). Notifications mode shows the list, not the
+            // grid: focusing the gone grid ate every Right press.
             if (code == KeyEvent.KEYCODE_DPAD_RIGHT
                     && focus != null && railButtons.contains(focus)) {
-                grid.requestFocus();
-                return true;
+                View target = contentEntryFocus();
+                if (target != null) {
+                    target.requestFocus();
+                    return true;
+                }
             }
         }
         return super.dispatchKeyEvent(event);

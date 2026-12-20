@@ -26,6 +26,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.AbsListView;
+import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.ListView;
@@ -69,6 +70,7 @@ import io.github.shivytyahoo.youglidetube.lite.core.Models.CommentsPage;
 import io.github.shivytyahoo.youglidetube.lite.core.Models.PlayerResult;
 import io.github.shivytyahoo.youglidetube.lite.core.Models.StreamFormat;
 import io.github.shivytyahoo.youglidetube.lite.core.Models.VideoItem;
+import io.github.shivytyahoo.youglidetube.lite.core.Settings;
 import io.github.shivytyahoo.youglidetube.lite.core.ShortsApi;
 import io.github.shivytyahoo.youglidetube.lite.core.ThumbLoader;
 import io.github.shivytyahoo.youglidetube.lite.core.Downloader;
@@ -234,6 +236,17 @@ public final class ShortsActivity extends Activity {
     private IconButton dislikeButton;
     private IconButton commentsButton;
     private IconButton saveButton;
+    private IconButton shareButton;
+    private IconButton moreButton;
+    private float playbackSpeed = 1f;
+    private int loopRecoveryStage;
+    private int loopWatchdogWaits;
+    private final Runnable loopWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            recoverLoopFreeze();
+        }
+    };
     private TextView likeLabel;
     private TextView dislikeLabel;
     private TextView commentsLabel;
@@ -290,6 +303,7 @@ public final class ShortsActivity extends Activity {
         super.onPause();
         handler.removeCallbacks(progressTick);
         handler.removeCallbacks(tvSeekCommit);
+        handler.removeCallbacks(loopWatchdog);
         tvSeekTargetMs = -1;
         if (player != null && PlaybackService.player == player) {
             wasPlaying = player.getPlayWhenReady();
@@ -455,6 +469,8 @@ public final class ShortsActivity extends Activity {
                 .setBandwidthMeter(bandwidthMeter)
                 .build();
         PlaybackService.claimPlayer(player, "shorts");
+        playbackSpeed = Settings.playbackSpeed(this);
+        player.setPlaybackSpeed(playbackSpeed);
         player.setRepeatMode(Player.REPEAT_MODE_ONE);
         player.addListener(new Player.Listener() {
             @Override
@@ -499,8 +515,27 @@ public final class ShortsActivity extends Activity {
             }
 
             @Override
+            public void onPositionDiscontinuity(
+                    Player.PositionInfo oldPosition,
+                    Player.PositionInfo newPosition, int reason) {
+                // A loop restart is an auto transition back to the
+                // start. Arm the freeze watchdog for it; a healthy
+                // loop renders a frame well inside the window and
+                // the watchdog stands down without touching playback.
+                if (reason
+                        == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    frameRendered = false;
+                    loopRecoveryStage = 0;
+                    loopWatchdogWaits = 0;
+                    handler.removeCallbacks(loopWatchdog);
+                    handler.postDelayed(loopWatchdog, 800);
+                }
+            }
+
+            @Override
             public void onRenderedFirstFrame() {
                 frameRendered = true;
+                handler.removeCallbacks(loopWatchdog);
                 handler.removeCallbacks(spinnerShow);
                 if (spinner != null) {
                     spinner.setVisibility(View.GONE);
@@ -510,6 +545,45 @@ public final class ShortsActivity extends Activity {
                 }
             }
         });
+    }
+
+    /**
+     * Loop freeze recovery: audio keeps playing over a frozen last
+     * frame after some loop restarts. First rebind the surface; if
+     * still no frame renders, seek to the current spot and toggle
+     * play. Only runs when no frame arrived after a loop restart,
+     * so normal looping is never disturbed.
+     */
+    private void recoverLoopFreeze() {
+        if (player == null || surfaceView == null || frameRendered
+                || userPaused || !player.getPlayWhenReady()) {
+            return;
+        }
+        if (!player.isPlaying()) {
+            // Still buffering after the loop restart: wait a few
+            // more beats and judge once it is actually playing.
+            if (player.getPlaybackState() == Player.STATE_BUFFERING
+                    && loopWatchdogWaits < 6) {
+                loopWatchdogWaits++;
+                handler.postDelayed(loopWatchdog, 800);
+            }
+            return;
+        }
+        if (loopRecoveryStage == 0) {
+            loopRecoveryStage = 1;
+            Diagnostics.log("Shorts loop freeze: rebinding surface");
+            player.clearVideoSurfaceView(surfaceView);
+            player.setVideoSurfaceView(surfaceView);
+            handler.postDelayed(loopWatchdog, 800);
+            return;
+        }
+        loopRecoveryStage = 2;
+        Diagnostics.log("Shorts loop freeze: seek and play toggle");
+        player.seekTo(Math.max(0, player.getCurrentPosition()));
+        player.setPlayWhenReady(false);
+        if (!userPaused) {
+            player.setPlayWhenReady(true);
+        }
     }
 
     /** Contain-fit the surface in the screen; portrait fills, TV pillarboxes. */
@@ -536,7 +610,10 @@ public final class ShortsActivity extends Activity {
     }
 
     private void updateProgress() {
-        if (player == null || progressBar == null || scrubbing) {
+        // While a TV seek target is pending the bar shows the
+        // target; the tick must not fight it back to the position.
+        if (player == null || progressBar == null || scrubbing
+                || tvSeekTargetMs >= 0) {
             return;
         }
         long duration = player.getDuration();
@@ -699,6 +776,7 @@ public final class ShortsActivity extends Activity {
         tvSeekTargetMs = -1;
         chosenAudioLabel = "";
         handler.removeCallbacks(tvSeekCommit);
+        handler.removeCallbacks(loopWatchdog);
         scrubbing = false;
         if (seekTimeView != null) {
             seekTimeView.setVisibility(View.GONE);
@@ -1236,15 +1314,81 @@ public final class ShortsActivity extends Activity {
         pausedView.setVisibility(userPaused ? View.VISIBLE : View.GONE);
     }
 
+    private static boolean isDescendant(View view, View ancestor) {
+        View node = view;
+        while (node != null) {
+            if (node == ancestor) {
+                return true;
+            }
+            android.view.ViewParent parent = node.getParent();
+            node = parent instanceof View ? (View) parent : null;
+        }
+        return false;
+    }
+
+    private boolean isRailFocus(View focus) {
+        return focus != null && (focus == likeButton
+                || focus == dislikeButton || focus == commentsButton
+                || focus == saveButton || focus == shareButton
+                || focus == moreButton
+                || focus == channelAvatarView);
+    }
+
+    private boolean isMetaFocus(View focus) {
+        return focus != null && (focus == channelButton
+                || focus == subscribeButton || focus == audioRow);
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (commentsOpen) {
             // Sheet owns the remote: D-pad moves in the list/chips,
             // Back closes the sheet, Short never changes underneath.
+            // Focus must not escape to the rail/meta behind it.
             if (event.getAction() == KeyEvent.ACTION_DOWN
                     && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
                 toggleCommentsSheet(false);
                 return true;
+            }
+            if (tv && event.getAction() == KeyEvent.ACTION_DOWN
+                    && commentsSheet != null) {
+                int code = event.getKeyCode();
+                boolean arrow = code == KeyEvent.KEYCODE_DPAD_LEFT
+                        || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                        || code == KeyEvent.KEYCODE_DPAD_UP
+                        || code == KeyEvent.KEYCODE_DPAD_DOWN;
+                boolean centre = code == KeyEvent.KEYCODE_DPAD_CENTER
+                        || code == KeyEvent.KEYCODE_ENTER
+                        || code == KeyEvent.KEYCODE_NUMPAD_ENTER;
+                View focus = getCurrentFocus();
+                if ((arrow || centre)
+                        && !isDescendant(focus, commentsSheet)) {
+                    if (commentsList != null) {
+                        commentsList.requestFocus();
+                    }
+                    return true;
+                }
+                if (arrow && focus instanceof android.widget.EditText
+                        && code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    // The composer sits at the sheet foot: Down stays
+                    // in the sheet instead of escaping behind it.
+                    // Left/Right keep moving the text cursor.
+                    return true;
+                }
+                if (arrow && focus != null
+                        && !(focus instanceof android.widget.EditText)) {
+                    int direction = code == KeyEvent.KEYCODE_DPAD_LEFT
+                            ? View.FOCUS_LEFT
+                            : code == KeyEvent.KEYCODE_DPAD_RIGHT
+                            ? View.FOCUS_RIGHT
+                            : code == KeyEvent.KEYCODE_DPAD_UP
+                            ? View.FOCUS_UP : View.FOCUS_DOWN;
+                    View next = commentsSheet.focusSearch(focus, direction);
+                    if (next == null || next == focus
+                            || !isDescendant(next, commentsSheet)) {
+                        return true; // edge: stay in the sheet
+                    }
+                }
             }
             return super.dispatchKeyEvent(event);
         }
@@ -1253,10 +1397,14 @@ public final class ShortsActivity extends Activity {
                 case KeyEvent.KEYCODE_DPAD_DOWN:
                     // While the action rail is focused, Up/Down move
                     // within the rail (Dislike/Comments/Share must be
-                    // reachable); only from the video do they change
-                    // the Short.
+                    // reachable); from the video, or from the bottom
+                    // of the rail/seek bar where focus search has
+                    // nowhere to go, Down changes the Short instead
+                    // of going dead.
                     if (tv && getCurrentFocus() != null
-                            && getCurrentFocus() != root) {
+                            && getCurrentFocus() != root
+                            && root.focusSearch(getCurrentFocus(),
+                                    View.FOCUS_DOWN) != null) {
                         break;
                     }
                     next();
@@ -1266,8 +1414,17 @@ public final class ShortsActivity extends Activity {
                     next();
                     return true;
                 case KeyEvent.KEYCODE_DPAD_UP:
+                    // Up from Like (rail top) goes to the previous
+                    // Short, never up to the top-bar Close.
+                    if (tv && likeButton != null
+                            && getCurrentFocus() == likeButton) {
+                        previous();
+                        return true;
+                    }
                     if (tv && getCurrentFocus() != null
-                            && getCurrentFocus() != root) {
+                            && getCurrentFocus() != root
+                            && root.focusSearch(getCurrentFocus(),
+                                    View.FOCUS_UP) != null) {
                         break;
                     }
                     previous();
@@ -1281,18 +1438,37 @@ public final class ShortsActivity extends Activity {
                     togglePlay();
                     return true;
                 case KeyEvent.KEYCODE_DPAD_RIGHT:
+                    // Right from the meta row lands on the rail.
+                    if (tv && isMetaFocus(getCurrentFocus())
+                            && likeButton != null) {
+                        likeButton.requestFocus();
+                        return true;
+                    }
                     if (tv && progressBar != null
                             && getCurrentFocus() == progressBar) {
                         nudgeTvSeek(10000);
                         return true;
                     }
                     if (tv && likeButton != null
-                            && getCurrentFocus() == root) {
+                            && (getCurrentFocus() == root
+                                    || getCurrentFocus() == null)) {
                         likeButton.requestFocus();
                         return true;
                     }
                     break;
                 case KeyEvent.KEYCODE_DPAD_LEFT:
+                    // Left from the rail lands on Subscribe (or the
+                    // channel name when Subscribe is not showing).
+                    if (tv && isRailFocus(getCurrentFocus())) {
+                        View target = subscribeButton != null
+                                && subscribeButton.getVisibility()
+                                        == View.VISIBLE
+                                ? subscribeButton : channelButton;
+                        if (target != null) {
+                            target.requestFocus();
+                            return true;
+                        }
+                    }
                     if (tv && progressBar != null
                             && getCurrentFocus() == progressBar) {
                         nudgeTvSeek(-10000);
@@ -1923,7 +2099,13 @@ public final class ShortsActivity extends Activity {
         if (!open) {
             commentsSheet.setVisibility(View.GONE);
             if (tv) {
-                root.requestFocus();
+                // Back to the rail button that opened the sheet,
+                // not the bare root where the remote goes dead.
+                if (commentsButton != null) {
+                    commentsButton.requestFocus();
+                } else {
+                    root.requestFocus();
+                }
             }
             Diagnostics.log("Shorts comments sheet closed, short resumes"
                     + " index=" + index);
@@ -2368,6 +2550,41 @@ public final class ShortsActivity extends Activity {
         commentsList.setDrawSelectorOnTop(true);
         commentsList.setDivider(Ui.color(Ui.SURFACE));
         commentsList.setDividerHeight(1);
+        // Centre on the selected comment (and long-press) opens the
+        // full action menu, so like/dislike/reply/replies/edit/
+        // delete/channel are all reachable by remote without
+        // having to land on each small row button.
+        commentsList.setOnItemClickListener(
+                new AdapterView.OnItemClickListener() {
+                    @Override
+                    public void onItemClick(AdapterView<?> parent,
+                                            View view, int position,
+                                            long id) {
+                        if (position >= 0
+                                && position
+                                        < commentsAdapter.getCount()) {
+                            showCommentMenu(commentsAdapter
+                                    .getItem(position));
+                        }
+                    }
+                });
+        commentsList.setOnItemLongClickListener(
+                new AdapterView.OnItemLongClickListener() {
+                    @Override
+                    public boolean onItemLongClick(AdapterView<?> parent,
+                                                   View view,
+                                                   int position,
+                                                   long id) {
+                        if (position >= 0
+                                && position
+                                        < commentsAdapter.getCount()) {
+                            showCommentMenu(commentsAdapter
+                                    .getItem(position));
+                            return true;
+                        }
+                        return false;
+                    }
+                });
         commentsList.setOnScrollListener(
                 new AbsListView.OnScrollListener() {
                     @Override
@@ -3600,9 +3817,35 @@ public final class ShortsActivity extends Activity {
                         && auth.accountHandle().equals(item.author))
                 || (auth.accountName() != null
                         && auth.accountName().equals(item.author));
-        String[] labels = own
-                ? new String[]{"Reply", "Copy text", "Edit", "Delete"}
-                : new String[]{"Reply", "Copy text"};
+        java.util.List<String> labelList =
+                new java.util.ArrayList<String>();
+        labelList.add(item.voteState == 1 ? "Remove like" : "Like");
+        labelList.add(item.voteState == -1
+                ? "Remove dislike" : "Dislike");
+        labelList.add("Reply");
+        if (!item.isReply && item.replyCountText != null
+                && !item.replyCountText.isEmpty()
+                && !"0".equals(item.replyCountText)) {
+            labelList.add(commentsAdapter.isExpanded(item)
+                    ? "Hide replies"
+                    : "View " + item.replyCountText + " replies");
+            String moreToken = commentsAdapter.isExpanded(item)
+                    ? replyContinuations.get(
+                            commentsAdapter.keyOf(item)) : null;
+            if (moreToken != null && !moreToken.isEmpty()) {
+                labelList.add("View more replies");
+            }
+        }
+        if (item.channelId != null && !item.channelId.isEmpty()) {
+            labelList.add("Open channel");
+        }
+        labelList.add("Copy text");
+        if (own) {
+            labelList.add("Edit");
+            labelList.add("Delete");
+        }
+        String[] labels = labelList.toArray(
+                new String[labelList.size()]);
         View firstButton = null;
         for (final String label : labels) {
             Button button = Ui.button(this, label);
@@ -3616,8 +3859,34 @@ public final class ShortsActivity extends Activity {
                 @Override
                 public void onClick(View v) {
                     Ui.safeDismiss(dialog);
-                    if ("Reply".equals(label)) {
+                    if ("Like".equals(label)
+                            || "Remove like".equals(label)) {
+                        voteComment(item, 1);
+                    } else if ("Dislike".equals(label)
+                            || "Remove dislike".equals(label)) {
+                        voteComment(item, -1);
+                    } else if ("Reply".equals(label)) {
                         replyToComment(item);
+                    } else if (label.startsWith("View ")
+                            && label.endsWith(" replies")
+                            && !"View more replies".equals(label)
+                            || "Hide replies".equals(label)) {
+                        toggleReplies(item);
+                    } else if ("View more replies".equals(label)) {
+                        loadMoreReplies(item);
+                    } else if ("Open channel".equals(label)) {
+                        Intent intent = new Intent(ShortsActivity.this,
+                                ChannelActivity.class);
+                        intent.putExtra(
+                                ChannelActivity.EXTRA_CHANNEL_ID,
+                                item.channelId);
+                        intent.putExtra(
+                                ChannelActivity.EXTRA_CHANNEL_NAME,
+                                item.author);
+                        intent.putExtra(
+                                ChannelActivity.EXTRA_CHANNEL_AVATAR,
+                                item.avatarUrl);
+                        startActivity(intent);
                     } else if ("Copy text".equals(label)) {
                         android.content.ClipboardManager clipboard =
                                 (android.content.ClipboardManager)
@@ -3974,16 +4243,16 @@ public final class ShortsActivity extends Activity {
                         saveCurrent();
                     }
                 }));
-        IconButton share = railIcon(IconButton.SHARE, "Share");
-        rail.addView(railItem(share, railLabel("Share"),
+        shareButton = railIcon(IconButton.SHARE, "Share");
+        rail.addView(railItem(shareButton, railLabel("Share"),
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         share();
                     }
                 }));
-        IconButton more = railIcon(IconButton.MORE_VERTICAL, "More options");
-        rail.addView(railItem(more, railLabel("More"),
+        moreButton = railIcon(IconButton.MORE_VERTICAL, "More options");
+        rail.addView(railItem(moreButton, railLabel("More"),
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -4014,9 +4283,13 @@ public final class ShortsActivity extends Activity {
         } else {
             android.util.DisplayMetrics metrics =
                     getResources().getDisplayMetrics();
-            builder.setMinVideoSize(0, 0);
-            builder.setMaxVideoSize(metrics.widthPixels,
+            // Bound by the long side both ways: a portrait Short's
+            // 720x1280 / 1080x1920 rung must fit a landscape TV,
+            // where width x height would cap Auto below 720p.
+            int longSide = Math.max(metrics.widthPixels,
                     metrics.heightPixels);
+            builder.setMinVideoSize(0, 0);
+            builder.setMaxVideoSize(longSide, longSide);
         }
         trackSelector.setParameters(builder.build());
     }
@@ -4114,12 +4387,28 @@ public final class ShortsActivity extends Activity {
         final android.app.AlertDialog dialog =
                 new android.app.AlertDialog.Builder(this).setView(box)
                         .create();
+        // A lock this Short has no exact rung for still marks the
+        // nearest rung, so the dialog never shows nothing chosen.
+        int selectedHeight = 0;
+        if (lockedHeight > 0) {
+            int bestDiff = Integer.MAX_VALUE;
+            for (int height : options) {
+                if (height <= 0) {
+                    continue;
+                }
+                int diff = Math.abs(height - lockedHeight);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    selectedHeight = height;
+                }
+            }
+        }
         View selected = null;
         for (final int height : options) {
             String label = (height == 0 ? "Auto" : height + "p")
-                    + (height == lockedHeight ? "  \u2713" : "");
+                    + (height == selectedHeight ? "  \u2713" : "");
             Button button = Ui.button(this, label);
-            if (height == lockedHeight) {
+            if (height == selectedHeight) {
                 selected = button;
             }
             LinearLayout.LayoutParams params =
@@ -4175,7 +4464,7 @@ public final class ShortsActivity extends Activity {
         ShortsApi.Short item = current();
         boolean disliked = item != null
                 && likeState(item.item.id) == -1;
-        String[] labels = {"Quality", "Download",
+        String[] labels = {"Quality", "Playback speed", "Download",
                 disliked ? "Remove dislike" : "Dislike",
                 "Open channel", "Watch in player", "Share"};
         LinearLayout box = new LinearLayout(this);
@@ -4205,12 +4494,14 @@ public final class ShortsActivity extends Activity {
                     if (index == 0) {
                         showQualityOptions();
                     } else if (index == 1) {
-                        showDownloadPicker();
+                        showSpeedOptions();
                     } else if (index == 2) {
-                        toggleDislike();
+                        showDownloadPicker();
                     } else if (index == 3) {
-                        openChannel();
+                        toggleDislike();
                     } else if (index == 4) {
+                        openChannel();
+                    } else if (index == 5) {
                         openInPlayer();
                     } else {
                         share();
@@ -4221,6 +4512,49 @@ public final class ShortsActivity extends Activity {
         showScrollableDialog(dialog, box, firstButton);
     }
 
+    /** Playback speed, same choices and stored setting as Watch. */
+    private void showSpeedOptions() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(Ui.dialogBackground(this));
+        int pad = Ui.dp(this, 20);
+        box.setPadding(pad, pad, pad, pad);
+        box.addView(Ui.text(this, "Playback speed", 18, Ui.TEXT, true));
+        final android.app.AlertDialog dialog =
+                new android.app.AlertDialog.Builder(this).setView(box)
+                        .create();
+        View selected = null;
+        for (final float speed : Settings.SPEEDS) {
+            boolean current = speed == playbackSpeed;
+            Button button = Ui.button(this,
+                    Settings.speedLabel(speed)
+                            + (current ? "  \u2713" : ""));
+            if (current) {
+                selected = button;
+            }
+            LinearLayout.LayoutParams params =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.setMargins(0, Ui.dp(this, 8), 0, 0);
+            box.addView(button, params);
+            button.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    playbackSpeed = speed;
+                    Settings.setPlaybackSpeed(ShortsActivity.this,
+                            speed);
+                    if (player != null) {
+                        player.setPlaybackSpeed(speed);
+                    }
+                    Ui.safeDismiss(dialog);
+                    toast("Speed " + Settings.speedLabel(speed));
+                }
+            });
+        }
+        showScrollableDialog(dialog, box, selected);
+    }
+
     private IconButton railIcon(int icon, String description) {
         IconButton button = new IconButton(this, icon, description);
         button.setFlat(true);
@@ -4229,8 +4563,37 @@ public final class ShortsActivity extends Activity {
         return button;
     }
 
+    /** Viewport height in dp, for sizing the rail to short TVs. */
+    private int viewportHeightDp() {
+        int heightDp = getResources().getConfiguration().screenHeightDp;
+        if (heightDp > 0
+                && heightDp != Configuration.SCREEN_HEIGHT_DP_UNDEFINED) {
+            return heightDp;
+        }
+        android.util.DisplayMetrics metrics =
+                getResources().getDisplayMetrics();
+        return metrics.density > 0
+                ? (int) (metrics.heightPixels / metrics.density) : 0;
+    }
+
+    /** Short TV (e.g. 540dp high): labels go, buttons shrink. */
+    private boolean compactRail() {
+        return tv && viewportHeightDp() < 600;
+    }
+
+    /** Mid-height TV: smaller rail so it still fits whole. */
+    private boolean mediumRail() {
+        return tv && !compactRail() && viewportHeightDp() < 720;
+    }
+
     private TextView railLabel(String text) {
-        TextView label = Ui.text(this, text, 11, Ui.TEXT, true);
+        TextView label = Ui.text(this, text,
+                mediumRail() ? 10 : 11, Ui.TEXT, true);
+        if (compactRail()) {
+            // No room for labels on a 540dp-high TV; the glyphs and
+            // their content descriptions still say what each does.
+            label.setVisibility(View.GONE);
+        }
         label.setGravity(Gravity.CENTER);
         label.setSingleLine(true);
         label.setShadowLayer(Ui.dp(this, 3), 0, Ui.dp(this, 1), 0xCC000000);
@@ -4243,7 +4606,8 @@ public final class ShortsActivity extends Activity {
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER_HORIZONTAL);
-        int size = Ui.dp(this, tv ? 56 : 48);
+        int size = Ui.dp(this, compactRail() ? 44
+                : mediumRail() ? 48 : tv ? 56 : 48);
         item.addView(button, new LinearLayout.LayoutParams(size, size));
         LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
                 Ui.dp(this, 64), ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -4251,7 +4615,8 @@ public final class ShortsActivity extends Activity {
         item.addView(label, labelParams);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 Ui.dp(this, 64), ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.setMargins(0, Ui.dp(this, 10), 0, 0);
+        params.setMargins(0, Ui.dp(this,
+                compactRail() ? 4 : mediumRail() ? 6 : 10), 0, 0);
         item.setLayoutParams(params);
         return item;
     }
@@ -4269,7 +4634,8 @@ public final class ShortsActivity extends Activity {
                 toggleSubscribe();
             }
         });
-        int size = Ui.dp(this, tv ? 52 : 44);
+        int size = Ui.dp(this, compactRail() ? 40
+                : mediumRail() ? 46 : tv ? 52 : 44);
         FrameLayout.LayoutParams avatarParams =
                 new FrameLayout.LayoutParams(size, size);
         avatarParams.gravity = Gravity.CENTER_HORIZONTAL;
@@ -4283,8 +4649,10 @@ public final class ShortsActivity extends Activity {
         badgeParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         holder.addView(subscribeBadge, badgeParams);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                Ui.dp(this, 64), Ui.dp(this, tv ? 64 : 56));
-        params.setMargins(0, Ui.dp(this, 12), 0, 0);
+                Ui.dp(this, 64), Ui.dp(this, compactRail() ? 46
+                        : mediumRail() ? 54 : tv ? 64 : 56));
+        params.setMargins(0, Ui.dp(this,
+                compactRail() ? 6 : mediumRail() ? 8 : 12), 0, 0);
         holder.setLayoutParams(params);
         return holder;
     }
@@ -4293,7 +4661,8 @@ public final class ShortsActivity extends Activity {
         FrameLayout.LayoutParams params = wrapParams();
         params.gravity = Gravity.BOTTOM | Gravity.END;
         params.setMargins(0, 0, Ui.dp(this, tv ? 24 : 8),
-                Ui.dp(this, tv ? 48 : 28));
+                Ui.dp(this, compactRail() ? 28
+                        : mediumRail() ? 36 : tv ? 48 : 28));
         return params;
     }
 
@@ -4631,12 +5000,33 @@ public final class ShortsActivity extends Activity {
         box.addView(Ui.text(this, "Audio track", 18, Ui.TEXT, true));
         final AlertDialog dialog =
                 new AlertDialog.Builder(this).setView(box).create();
+        // Mark and land on the language actually playing.
+        String currentLanguage = null;
+        for (java.util.Map.Entry<String, String> entry
+                : languages.entrySet()) {
+            if (!chosenAudioLabel.isEmpty()
+                    && chosenAudioLabel.equals(entry.getValue())) {
+                currentLanguage = entry.getKey();
+                break;
+            }
+        }
+        if (currentLanguage == null) {
+            StreamFormat preferred = preferredAudioFormat();
+            if (preferred != null) {
+                String language = preferred.audioLanguage();
+                currentLanguage = language == null
+                        ? preferred.audioLabel : language;
+            }
+        }
         View first = null;
         for (java.util.Map.Entry<String, String> entry
                 : languages.entrySet()) {
             final String language = entry.getKey();
-            Button button = Ui.button(this, entry.getValue());
-            if (first == null) {
+            boolean current = language != null
+                    && language.equals(currentLanguage);
+            Button button = Ui.button(this, entry.getValue()
+                    + (current ? "  \u2713" : ""));
+            if (first == null || current) {
                 first = button;
             }
             LinearLayout.LayoutParams params =

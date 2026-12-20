@@ -229,6 +229,8 @@ public final class DownloadsActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
+        scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         listBox = new LinearLayout(this);
         listBox.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(listBox, new ScrollView.LayoutParams(
@@ -350,6 +352,16 @@ public final class DownloadsActivity extends Activity {
     }
 
     private void renderList() {
+        // Rebuilds (job finish, delete, Show more) used to delete
+        // the focused button with no restore: OK/Menu dead until
+        // an arrow happened to land somewhere. Remember the
+        // focused button by tag and refocus its twin.
+        Object focusTag = null;
+        View focusedBefore = getCurrentFocus();
+        if (tv && focusedBefore != null
+                && isDescendant(focusedBefore, listBox)) {
+            focusTag = focusedBefore.getTag();
+        }
         listBox.removeAllViews();
         long total = DownloadsStore.totalBytes(entries);
         summaryView.setText(entries.isEmpty()
@@ -399,6 +411,7 @@ public final class DownloadsActivity extends Activity {
             buttons.setOrientation(LinearLayout.HORIZONTAL);
             if (entry.exists) {
                 Button play = Ui.buttonWithIcon(this, "Play", IconButton.PLAY);
+                play.setTag(entry.uri + ":play");
                 play.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -410,6 +423,7 @@ public final class DownloadsActivity extends Activity {
                     firstPlay = play;
                 }
                 Button share = Ui.buttonWithIcon(this, "Share", IconButton.SHARE);
+                share.setTag(entry.uri + ":share");
                 share.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -418,6 +432,7 @@ public final class DownloadsActivity extends Activity {
                 });
                 addSpaced(buttons, share);
                 Button delete = Ui.buttonWithIcon(this, "Delete", IconButton.CLOSE);
+                delete.setTag(entry.uri + ":delete");
                 delete.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -427,6 +442,7 @@ public final class DownloadsActivity extends Activity {
                 addSpaced(buttons, delete);
             } else {
                 Button remove = Ui.button(this, "Remove from list");
+                remove.setTag(entry.uri + ":remove");
                 remove.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -443,6 +459,7 @@ public final class DownloadsActivity extends Activity {
         if (entries.size() > renderCap) {
             Button more = Ui.button(this, "Show more ("
                     + (entries.size() - renderCap) + " more)");
+            more.setTag("show-more");
             more.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -452,11 +469,27 @@ public final class DownloadsActivity extends Activity {
             });
             listBox.addView(more);
         }
-        // Focus only on the very first render; later refreshes (job
-        // finish, delete) must never steal focus from where the user is.
-        if (tv && !firstRenderDone && firstPlay != null
-                && playerBox.getVisibility() != View.VISIBLE) {
-            firstPlay.requestFocus();
+        // First render focuses the first Play; later rebuilds
+        // restore the button the user was on (or the first Play
+        // when it is gone) instead of leaving focus nowhere.
+        // Never steal focus while the player is open.
+        if (tv && playerBox.getVisibility() != View.VISIBLE) {
+            if (!firstRenderDone && firstPlay != null) {
+                firstPlay.requestFocus();
+            } else if (focusTag != null) {
+                View twin = listBox.findViewWithTag(focusTag);
+                if (twin != null) {
+                    twin.requestFocus();
+                } else if (firstPlay != null) {
+                    firstPlay.requestFocus();
+                } else {
+                    View first = Ui.firstFocusable(
+                            findViewById(android.R.id.content));
+                    if (first != null) {
+                        first.requestFocus();
+                    }
+                }
+            }
         }
         if (!entries.isEmpty()) {
             firstRenderDone = true;
@@ -472,6 +505,14 @@ public final class DownloadsActivity extends Activity {
             refresh();
         }
         wasJobRunning = running;
+        if (!running && tv && isDescendant(getCurrentFocus(), jobCard)) {
+            // Pause/Cancel held focus and the card is about to
+            // hide: hand focus to the list, not to nowhere.
+            View first = Ui.firstFocusable(listBox);
+            if (first != null) {
+                first.requestFocus();
+            }
+        }
         jobCard.setVisibility(running ? View.VISIBLE : View.GONE);
         if (!running) {
             return;
@@ -605,6 +646,7 @@ public final class DownloadsActivity extends Activity {
         playerControls.addView(playerErrorView);
 
         seekBar = new SeekBar(this);
+        Ui.styleSeekBar(this, seekBar);
         seekBar.setMax(1000);
         seekBar.setFocusable(true);
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -872,6 +914,35 @@ public final class DownloadsActivity extends Activity {
         playerBox.setVisibility(View.GONE);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         refresh();
+        if (tv) {
+            // The focused player button just hid with the box;
+            // land back on the list instead of nowhere.
+            listBox.post(new Runnable() {
+                @Override
+                public void run() {
+                    View first = Ui.firstFocusable(listBox);
+                    if (first == null) {
+                        first = Ui.firstFocusable(
+                                findViewById(android.R.id.content));
+                    }
+                    if (first != null) {
+                        first.requestFocus();
+                    }
+                }
+            });
+        }
+    }
+
+    private static boolean isDescendant(View view, View ancestor) {
+        View node = view;
+        while (node != null) {
+            if (node == ancestor) {
+                return true;
+            }
+            android.view.ViewParent parent = node.getParent();
+            node = parent instanceof View ? (View) parent : null;
+        }
+        return false;
     }
 
     private void releasePlayer() {
@@ -945,17 +1016,47 @@ public final class DownloadsActivity extends Activity {
                     closePlayer();
                     return true;
                 case KeyEvent.KEYCODE_DPAD_LEFT:
-                    if (!seekBar.hasFocus()) {
-                        seekBy(-10000);
-                        return true;
-                    }
-                    break;
                 case KeyEvent.KEYCODE_DPAD_RIGHT:
-                    if (!seekBar.hasFocus()) {
-                        seekBy(10000);
+                case KeyEvent.KEYCODE_DPAD_UP:
+                case KeyEvent.KEYCODE_DPAD_DOWN: {
+                    // The player owns the remote while open: focus
+                    // must never escape to the list behind it, and
+                    // Left/Right walk the button row (Back/Speed
+                    // were unreachable when every press seeked).
+                    // Seek only from the seek bar itself or while
+                    // controls are hidden.
+                    View focused = getCurrentFocus();
+                    int code = event.getKeyCode();
+                    if (!isDescendant(focused, playerBox)) {
+                        playPauseButton.requestFocus();
                         return true;
                     }
+                    boolean horizontal = code
+                            == KeyEvent.KEYCODE_DPAD_LEFT
+                            || code == KeyEvent.KEYCODE_DPAD_RIGHT;
+                    if (horizontal && (focused == seekBar
+                            || playerControls.getVisibility()
+                                    != View.VISIBLE)) {
+                        if (focused != seekBar) {
+                            seekBy(code == KeyEvent.KEYCODE_DPAD_LEFT
+                                    ? -10000 : 10000);
+                            return true;
+                        }
+                        break; // seek bar moves its own thumb
+                    }
+                    int direction = code == KeyEvent.KEYCODE_DPAD_LEFT
+                            ? View.FOCUS_LEFT
+                            : code == KeyEvent.KEYCODE_DPAD_RIGHT
+                            ? View.FOCUS_RIGHT
+                            : code == KeyEvent.KEYCODE_DPAD_UP
+                            ? View.FOCUS_UP : View.FOCUS_DOWN;
+                    View next = playerBox.focusSearch(focused, direction);
+                    if (next == null || next == focused
+                            || !isDescendant(next, playerBox)) {
+                        return true; // edge: stay in the player
+                    }
                     break;
+                }
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
                 case KeyEvent.KEYCODE_SPACE:
                     togglePlayPause();

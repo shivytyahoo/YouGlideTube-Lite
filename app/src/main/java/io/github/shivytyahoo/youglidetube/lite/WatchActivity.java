@@ -271,8 +271,15 @@ public final class WatchActivity extends Activity
     private String liveCheckedFor = "";
     private String upNextContinuation;
     private boolean upNextLoadingMore;
+    private boolean upNextLoading;
+    private String upNextLoadingFor;
+    // Autoplay asked for the next video while a page was already
+    // loading: whichever callback lands consumes this instead of
+    // the request being dropped on the floor.
+    private boolean upNextPlayFirstPending;
+    private int openDialogCount;
+    private String premiereDismissedFor;
     private boolean navigatingPrevious;
-    private boolean tvPlayFocusAssumed;
     private boolean watchResumed;
     private int resizeGeneration;
     private String commentDraft = "";
@@ -303,6 +310,7 @@ public final class WatchActivity extends Activity
     private static String cacheVideoId;
     private static WatchMeta cacheMeta;
     private static java.util.List<VideoItem> cacheUpNext;
+    private static String cacheUpNextContinuation;
     private static CommunityApi.Counts cacheCounts;
     private static String cacheCommentsCount = "";
     private static String cacheCommentsBody = "";
@@ -323,6 +331,7 @@ public final class WatchActivity extends Activity
                 cacheUpNext.add(upNextAdapter.getItem(i));
             }
         }
+        cacheUpNextContinuation = upNextContinuation;
         if (commentsLoaded || !commentsPreviewBody.isEmpty()) {
             cacheCommentsLoaded = commentsLoaded;
             cacheCommentsCount = commentsPreviewCount;
@@ -340,7 +349,13 @@ public final class WatchActivity extends Activity
         if (!restoredFromCache) { return; }
         if (cacheMeta != null) { meta = cacheMeta; }
         if (cacheCounts != null) { dislikeCounts = cacheCounts; }
-        commentsLoaded = cacheCommentsLoaded;
+        // Only the preview card is cached, not the comment rows:
+        // claiming loaded here left the sheet empty forever because
+        // nothing ever fetched the real list. Keep the preview text
+        // for instant paint, but load the rows in the background.
+        commentsLoaded = false;
+        commentsLoadFailed = false;
+        upNextContinuation = cacheUpNextContinuation;
         commentsPreviewCount = cacheCommentsCount;
         commentsPreviewBody = cacheCommentsBody;
         commentsPreviewAuthor = cacheCommentsAuthor;
@@ -371,9 +386,14 @@ public final class WatchActivity extends Activity
         @Override
         public void run() {
             if (player != null && player.isPlaying()
+                    && openDialogCount == 0
+                    && (errorBox == null
+                    || errorBox.getVisibility() != View.VISIBLE)
                     && (upNextPanel == null || upNextPanel.getVisibility() != View.VISIBLE)
                     && (descriptionPanel == null
-                    || descriptionPanel.getVisibility() != View.VISIBLE)) {
+                    || descriptionPanel.getVisibility() != View.VISIBLE)
+                    && (commentsPanel == null
+                    || commentsPanel.getVisibility() != View.VISIBLE)) {
                 setControlsVisible(false);
             }
         }
@@ -849,10 +869,10 @@ public final class WatchActivity extends Activity
             return;
         }
         deferredLoadsDone = true;
-        if (!restoredFromCache || cacheUpNext == null
-                || cacheUpNext.isEmpty()) {
-            loadUpNext();
-        }
+        // Even on a cache restore: cached rows paint instantly, but
+        // the continuation must be refreshed in the background or
+        // endless Up Next dies at the end of the cached page.
+        loadUpNext();
         if (!restoredFromCache || dislikeCounts == null) {
             loadCommunityData();
         }
@@ -1213,13 +1233,32 @@ public final class WatchActivity extends Activity
             updateQualityLabel(0);
             return;
         }
-        spinner.setVisibility(View.GONE);
-        errorText.setText("This video could not be played.\n"
+        showErrorBox("This video could not be played.\n"
                 + (reason == null ? "" : reason));
-        errorBox.setVisibility(View.VISIBLE);
+    }
+
+    private void showErrorBox(String message) {
+        if (spinner != null) {
+            spinner.setVisibility(View.GONE);
+        }
+        if (errorText != null) {
+            errorText.setText(message);
+        }
+        if (errorBox != null) {
+            // Already in Auto: an Auto button would do nothing new.
+            View auto = errorBox.findViewWithTag("auto");
+            if (auto != null) {
+                auto.setVisibility(lockedHeight == 0
+                        ? View.GONE : View.VISIBLE);
+            }
+            errorBox.setVisibility(View.VISIBLE);
+        }
         setControlsVisible(true);
-        if (tv) {
-            errorBox.findViewWithTag("retry").requestFocus();
+        if (tv && errorBox != null) {
+            View retry = errorBox.findViewWithTag("retry");
+            if (retry != null) {
+                retry.requestFocus();
+            }
         }
     }
 
@@ -1257,7 +1296,15 @@ public final class WatchActivity extends Activity
 
     private void showUpcoming(io.github.shivytyahoo.youglidetube.lite.core
                                       .DiscoveryApi.LiveInfo live) {
+        if (videoId != null && videoId.equals(premiereDismissedFor)) {
+            // The ladder reached here again after the user already
+            // dismissed the premiere dialog once: do not nag with
+            // the same dialog, land on the retry error instead.
+            showErrorBox("This video has not premiered yet.");
+            return;
+        }
         spinner.setVisibility(View.GONE);
+        final String requestedId = videoId;
         final long startMs = live.scheduledStartEpochSec * 1000L;
         String when = startMs > 0
                 ? new java.text.SimpleDateFormat("dd MMM, h:mm a",
@@ -1277,7 +1324,30 @@ public final class WatchActivity extends Activity
         box.addView(body, bodyParams);
         Button notify = Ui.buttonWithIcon(this, "Notify me", IconButton.BELL);
         box.addView(notify);
+        Button close = Ui.button(this, "Close");
+        LinearLayout.LayoutParams closeParams = wrap();
+        closeParams.setMargins(0, Ui.dp(this, 8), 0, 0);
+        box.addView(close, closeParams);
         final AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+            }
+        });
+        trackDialog(dialog, new Runnable() {
+            @Override
+            public void run() {
+                // Dismissing must not leave a black dead screen:
+                // the retry error box takes over from here.
+                premiereDismissedFor = requestedId;
+                if (!isFinishing() && !isDestroyed()
+                        && requestedId != null
+                        && requestedId.equals(videoId)) {
+                    showErrorBox("This video has not premiered yet.");
+                }
+            }
+        });
         notify.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1306,12 +1376,20 @@ public final class WatchActivity extends Activity
         progressiveTried = false;
         liveTried = false;
         visitorRerolled = false;
+        premiereDismissedFor = null;
         sourceRetryCount = 0;
         ended = false;
         lastErrorKey = "";
         lastErrorHandledAtMs = 0;
         if (errorBox != null) {
             errorBox.setVisibility(View.GONE);
+        }
+        if (tv) {
+            // Retry held focus; hiding the error box must hand
+            // the remote back to the player, not to nowhere.
+            setControlsVisible(true);
+            focusPlay();
+            scheduleHideControls();
         }
         startPlayback(0, false);
     }
@@ -1471,6 +1549,7 @@ public final class WatchActivity extends Activity
             return;
         }
         if (newId.equals(videoId)) {
+            resetCommentPostButton();
             ended = false;
             if (player != null) {
                 player.seekTo(0);
@@ -1535,6 +1614,17 @@ public final class WatchActivity extends Activity
         commentDraft = "";
         if (commentField != null) {
             commentField.setText("");
+        }
+        resetCommentPostButton();
+        upNextPlayFirstPending = false;
+        premiereDismissedFor = null;
+        descriptionOpen = false;
+        if (descriptionBox != null) {
+            descriptionBox.setVisibility(View.GONE);
+        }
+        if (tv && descriptionPanel != null
+                && descriptionPanel.getVisibility() == View.VISIBLE) {
+            toggleDescriptionPanel(false);
         }
         chatOpen = false;
         chatGeneration++;
@@ -1626,22 +1716,46 @@ public final class WatchActivity extends Activity
     }
 
     private void loadUpNext() {
+        if (upNextLoading && videoId != null
+                && videoId.equals(upNextLoadingFor)) {
+            return;
+        }
+        upNextLoading = true;
         final String requestedId = videoId;
+        upNextLoadingFor = requestedId;
         InnerTube.upNext(videoId, new InnerTube.Callback<Page>() {
             @Override
             public void onResult(Page page) {
+                if (requestedId != null
+                        && requestedId.equals(upNextLoadingFor)) {
+                    upNextLoading = false;
+                    upNextLoadingFor = null;
+                }
                 if (isFinishing() || isDestroyed()
                         || !requestedId.equals(videoId)) { return; }
-                upNextAdapter.setItems(page.videos);
-                upNextContinuation = page.continuation;
-                syncUpNextSnapshot();
-                if (upNextEmptyView != null) {
-                upNextEmptyView.setVisibility(page.videos.isEmpty()
-                        ? View.VISIBLE : View.GONE);
-                if (page.videos.isEmpty()) {
-                    upNextEmptyView.setText("No suggestions yet.");
+                if (page.videos.isEmpty()
+                        && upNextAdapter.getCount() > 0) {
+                    // A thin refresh must not wipe the restored
+                    // cache rows (and their endless continuation).
+                    if (page.continuation != null
+                            && !page.continuation.isEmpty()) {
+                        upNextContinuation = page.continuation;
+                        syncUpNextSnapshot();
+                    }
+                } else {
+                    upNextAdapter.setItems(page.videos);
+                    upNextContinuation = page.continuation;
+                    syncUpNextSnapshot();
                 }
-            }
+                if (upNextEmptyView != null) {
+                    boolean empty = upNextAdapter.getCount() == 0;
+                    upNextEmptyView.setVisibility(empty
+                            ? View.VISIBLE : View.GONE);
+                    if (empty) {
+                        upNextEmptyView.setText(
+                                "No suggestions yet.");
+                    }
+                }
                 saveWatchCache();
                 if (page.meta != null) {
                     meta = page.meta;
@@ -1660,7 +1774,29 @@ public final class WatchActivity extends Activity
 
             @Override
             public void onError(String message) {
-                // Up Next is best-effort; playback does not depend on it.
+                if (requestedId != null
+                        && requestedId.equals(upNextLoadingFor)) {
+                    upNextLoading = false;
+                    upNextLoadingFor = null;
+                }
+                if (isFinishing() || isDestroyed()
+                        || !requestedId.equals(videoId)) { return; }
+                io.github.shivytyahoo.youglidetube.lite.core
+                        .Diagnostics.log(
+                                "Up Next load failed: " + message);
+                if (upNextAdapter.getCount() == 0) {
+                    // Never sit on "Loading suggestions..." forever:
+                    // the empty row becomes the retry button.
+                    if (upNextEmptyView != null) {
+                        upNextEmptyView.setText(
+                                "Could not load suggestions. "
+                                        + "Select to retry.");
+                        upNextEmptyView.setVisibility(View.VISIBLE);
+                    }
+                    Ui.safeToast(WatchActivity.this,
+                            "Could not load suggestions",
+                            Toast.LENGTH_SHORT);
+                }
             }
         });
     }
@@ -1670,8 +1806,25 @@ public final class WatchActivity extends Activity
      * autoplay running dry). De-duplicated against what is shown.
      */
     private void loadMoreUpNext(final boolean playFirst) {
-        if (upNextLoadingMore || upNextContinuation == null
+        loadMoreUpNext(playFirst, 0);
+    }
+
+    private void loadMoreUpNext(final boolean playFirst,
+                                final int emptyStreak) {
+        if (upNextLoadingMore) {
+            // A page is already on its way; remember the autoplay
+            // request so that callback plays the first new video
+            // instead of the request being silently dropped.
+            if (playFirst) {
+                upNextPlayFirstPending = true;
+            }
+            return;
+        }
+        if (upNextContinuation == null
                 || upNextContinuation.isEmpty()) {
+            if (playFirst) {
+                upNextExhausted();
+            }
             return;
         }
         upNextLoadingMore = true;
@@ -1684,6 +1837,9 @@ public final class WatchActivity extends Activity
                     public void onPage(java.util.List<VideoItem> videos,
                                        String continuation) {
                         upNextLoadingMore = false;
+                        boolean wantPlay = playFirst
+                                || upNextPlayFirstPending;
+                        upNextPlayFirstPending = false;
                         if (isFinishing() || isDestroyed()
                                 || !requestedId.equals(videoId)) {
                             return;
@@ -1710,12 +1866,41 @@ public final class WatchActivity extends Activity
                         upNextAdapter.setItems(items);
                         syncUpNextSnapshot();
                         saveWatchCache();
-                        if (playFirst && added > 0
+                        if (added == 0) {
+                            // A page of pure duplicates (or a failed
+                            // fetch, which lands here empty) must not
+                            // stall autoplay or panel endless scroll:
+                            // walk to the next page, bounded.
+                            if (continuation != null
+                                    && !continuation.isEmpty()
+                                    && emptyStreak < 3) {
+                                loadMoreUpNext(wantPlay,
+                                        emptyStreak + 1);
+                            } else if (wantPlay) {
+                                upNextExhausted();
+                            }
+                            return;
+                        }
+                        if (wantPlay
                                 && upNextAdapter.getCount() > 0) {
                             playNext();
                         }
                     }
                 });
+    }
+
+    /** Nothing left to autoplay: repeat-all, else say so plainly. */
+    private void upNextExhausted() {
+        if (PlaybackService.repeatMode == QueueStore.REPEAT_ALL
+                && player != null) {
+            sponsorSkipper.rearm();
+            ended = false;
+            player.seekTo(0);
+            player.play();
+            return;
+        }
+        Ui.safeToast(WatchActivity.this, "No next video",
+                Toast.LENGTH_SHORT);
     }
 
     /**
@@ -1761,6 +1946,17 @@ public final class WatchActivity extends Activity
         commentsPreviewBody = "";
         commentsPreviewAuthor = "";
         commentsPreviewAvatarUrl = "";
+        resetCommentPostButton();
+        upNextPlayFirstPending = false;
+        premiereDismissedFor = null;
+        descriptionOpen = false;
+        if (descriptionBox != null) {
+            descriptionBox.setVisibility(View.GONE);
+        }
+        if (tv && descriptionPanel != null
+                && descriptionPanel.getVisibility() == View.VISIBLE) {
+            toggleDescriptionPanel(false);
+        }
         if (commentsAdapter != null) {
             commentsAdapter.clear();
         }
@@ -2207,6 +2403,69 @@ public final class WatchActivity extends Activity
         void onChosen(int position);
     }
 
+    /**
+     * Every dialog registers here: the auto-hide timer stays out
+     * while one is open, and on dismiss the TV controls come back
+     * with focus instead of leaving a hidden overlay owning (or
+     * losing) the remote. Only Quality used to restore itself.
+     */
+    private void trackDialog(AlertDialog dialog) {
+        trackDialog(dialog, null);
+    }
+
+    private void trackDialog(AlertDialog dialog,
+                             final Runnable onDismissed) {
+        openDialogCount++;
+        dialog.setOnDismissListener(
+                new android.content.DialogInterface
+                        .OnDismissListener() {
+                    @Override
+                    public void onDismiss(
+                            android.content.DialogInterface d) {
+                        openDialogCount = Math.max(0,
+                                openDialogCount - 1);
+                        if (onDismissed != null) {
+                            onDismissed.run();
+                        }
+                        restoreControlsAfterDialog();
+                    }
+                });
+    }
+
+    private void restoreControlsAfterDialog() {
+        if (!tv || isFinishing() || isDestroyed()
+                || openDialogCount > 0) {
+            return;
+        }
+        boolean panelOpen = (upNextPanel != null
+                && upNextPanel.getVisibility() == View.VISIBLE)
+                || (descriptionPanel != null
+                && descriptionPanel.getVisibility() == View.VISIBLE)
+                || (commentsPanel != null
+                && commentsPanel.getVisibility() == View.VISIBLE)
+                || (errorBox != null
+                && errorBox.getVisibility() == View.VISIBLE);
+        if (panelOpen) {
+            return;
+        }
+        setControlsVisible(true);
+        if (overlayView != null) {
+            overlayView.grabFocus();
+        }
+        scheduleHideControls();
+    }
+
+    private void saveDiagnostics() {
+        String saved = io.github.shivytyahoo.youglidetube.lite.core
+                .Diagnostics.saveToDownloads(this,
+                        io.github.shivytyahoo.youglidetube.lite.core
+                                .Diagnostics.report(this));
+        Ui.safeToast(this, saved == null
+                        ? "Diagnostics could not be saved"
+                        : "Diagnostics saved to " + saved,
+                Toast.LENGTH_LONG);
+    }
+
     /** One shared menu shape: ringed rows, opens focused on the selection. */
     private void showListDialog(String heading, List<String> labels, int selected,
                                 final ListChoice choice) {
@@ -2265,6 +2524,7 @@ public final class WatchActivity extends Activity
                 scheduleHideControls();
             }
         });
+        trackDialog(dialog);
         Ui.safeShow(WatchActivity.this, dialog);
         // Tighten past safeShow's generic cap: content width only.
         Ui.capDialogWidth(this, dialog, listWidthDp + 40);
@@ -2307,8 +2567,11 @@ public final class WatchActivity extends Activity
                 applyQualityLock();
                 updateQualityLabel(0);
                 if (tv && overlayView != null) {
+                    // Controls may have auto-hidden behind the
+                    // dialog; focusing an INVISIBLE overlay fails.
+                    setControlsVisible(true);
                     overlayView.focusQuality();
-                    tvPlayFocusAssumed = false;
+                    scheduleHideControls();
                 }
             }
         });
@@ -2553,9 +2816,18 @@ public final class WatchActivity extends Activity
             return;
         }
         // "Original" is an explicit choice that clears any dub
-        // override, listed first whenever there is a choice to make.
-        final boolean withOriginal = options.size() > 1
-                || chosenAudioTrackId != null;
+        // override, listed first whenever there is a choice to make
+        // -- unless a track already carries that exact label, which
+        // used to show two identical Original rows.
+        boolean hasOriginalLabel = false;
+        for (AudioOption option : options) {
+            if ("Original".equals(option.label)) {
+                hasOriginalLabel = true;
+                break;
+            }
+        }
+        final boolean withOriginal = !hasOriginalLabel
+                && (options.size() > 1 || chosenAudioTrackId != null);
         List<String> labels = new ArrayList<String>();
         int selected = 0;
         if (withOriginal) {
@@ -2567,6 +2839,9 @@ public final class WatchActivity extends Activity
             labels.add(option.label);
             if (chosenAudioTrackId != null
                     && chosenAudioTrackId.equals(option.trackId)) {
+                selected = i + (withOriginal ? 1 : 0);
+            } else if (chosenAudioTrackId == null
+                    && "Original".equals(option.label)) {
                 selected = i + (withOriginal ? 1 : 0);
             } else if (chosenAudioTrackId == null
                     && !withOriginal && option.isDefault) {
@@ -2587,7 +2862,6 @@ public final class WatchActivity extends Activity
                     AudioOption option = options.get(
                             position - (withOriginal ? 1 : 0));
                     if (option.isDefault
-                            && options.size() > 1
                             && "Original".equals(option.label)) {
                         chosenAudioTrackId = null;
                         getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -2753,9 +3027,15 @@ public final class WatchActivity extends Activity
                         return view;
                     }
                 });
+                int screenHeightDp = (int) (getResources()
+                        .getDisplayMetrics().heightPixels
+                        / getResources().getDisplayMetrics().density);
+                int listHeightDp = Math.min(labels.size() * 52,
+                        Math.max(120, Math.min(tv ? 380 : 460,
+                                screenHeightDp - 230)));
                 box.addView(list, new LinearLayout.LayoutParams(
                         Ui.dp(WatchActivity.this, tv ? 460 : 340),
-                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                        Ui.dp(WatchActivity.this, listHeightDp)));
 
                 Button folder = Ui.button(WatchActivity.this,
                         "Folder: " + downloadFolderLabel() + "  (change)");
@@ -2792,6 +3072,7 @@ public final class WatchActivity extends Activity
                         startDownload(video, audio);
                     }
                 });
+                trackDialog(dialog);
                 Ui.safeShow(WatchActivity.this, dialog);
                 if (dialog.getWindow() != null) {
                     dialog.getWindow().setBackgroundDrawable(Ui.color(Color.TRANSPARENT));
@@ -2960,6 +3241,7 @@ public final class WatchActivity extends Activity
                 });
             }
         });
+        trackDialog(dialog);
         Ui.safeShow(WatchActivity.this, dialog);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(Ui.color(Color.TRANSPARENT));
@@ -3000,6 +3282,7 @@ public final class WatchActivity extends Activity
                 Ui.safeDismiss(dialog);
             }
         });
+        trackDialog(dialog);
         Ui.safeShow(WatchActivity.this, dialog);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(Ui.color(Color.TRANSPARENT));
@@ -3157,6 +3440,12 @@ public final class WatchActivity extends Activity
         playerFrame.addView(gestureView, gestureParams);
 
         if (tv) {
+            // Clickable would make the full-screen frame focusable
+            // (FOCUSABLE_AUTO) with no visible ring: a focus trap
+            // where every remote key goes dead. Mouse clicks still
+            // work; D-pad focus belongs to the overlay/panels.
+            playerFrame.setFocusable(false);
+            playerFrame.setFocusableInTouchMode(false);
             playerFrame.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -3205,9 +3494,8 @@ public final class WatchActivity extends Activity
         return Math.max(fallback, Math.min(cap, wanted));
     }
 
-    /** Focus Play on TV and remember it for Down-opens-Up-Next. */
+    /** Put the TV ring on Play and give the overlay view focus. */
     private void focusPlay() {
-        tvPlayFocusAssumed = true;
         if (overlayView != null) {
             overlayView.focusPlay();
         }
@@ -3847,7 +4135,10 @@ public final class WatchActivity extends Activity
                 new Runnable() {
                     @Override public void run() { showSpeedDialog(); }
                 });
-        addSettingsToggle(list, IconButton.LOOP, "Loop video", PlaybackService.loopOne,
+        final LinearLayout[] loopRow = new LinearLayout[1];
+        final LinearLayout[] repeatRow = new LinearLayout[1];
+        loopRow[0] = addSettingsToggle(list, IconButton.LOOP,
+                "Loop video", PlaybackService.loopOne,
                 new Runnable() {
                     @Override public void run() {
                         PlaybackService.loopOne =
@@ -3858,14 +4149,14 @@ public final class WatchActivity extends Activity
                                         : QueueStore.REPEAT_OFF;
                         QueueStore.setRepeatMode(WatchActivity.this,
                                 PlaybackService.repeatMode);
+                        if (repeatRow[0] != null) {
+                            setSettingsRowValue(repeatRow[0],
+                                    repeatLabel());
+                        }
                     }
                 });
-        addSettingsRow(list, dialog, IconButton.LOOP, "Repeat",
-                PlaybackService.repeatMode == QueueStore.REPEAT_ALL
-                        ? "All"
-                        : PlaybackService.repeatMode
-                                == QueueStore.REPEAT_ONE
-                                ? "One" : "Off",
+        repeatRow[0] = addSettingsRow(list, dialog, IconButton.LOOP,
+                "Repeat", repeatLabel(),
                 new Runnable() {
                     @Override public void run() {
                         int next = (PlaybackService.repeatMode + 1) % 3;
@@ -3874,6 +4165,14 @@ public final class WatchActivity extends Activity
                                 next == QueueStore.REPEAT_ONE;
                         QueueStore.setRepeatMode(WatchActivity.this,
                                 next);
+                        if (loopRow[0] != null) {
+                            syncSettingsToggle(loopRow[0],
+                                    PlaybackService.loopOne);
+                        }
+                        if (repeatRow[0] != null) {
+                            setSettingsRowValue(repeatRow[0],
+                                    repeatLabel());
+                        }
                         Ui.safeToast(WatchActivity.this,
                                 "Repeat " + (next == QueueStore
                                         .REPEAT_ALL ? "all"
@@ -3920,7 +4219,8 @@ public final class WatchActivity extends Activity
         addSettingsSection(list, "Audio & subtitles");
         addSettingsRow(list, dialog, IconButton.SUBTITLES,
                 "Subtitles / CC",
-                captionLanguage == null ? "Off" : captionLanguage,
+                captionLanguage == null ? "Off"
+                        : captionLanguageLabel(),
                 new Runnable() {
                     @Override public void run() { showSubtitleDialog(); }
                 });
@@ -3930,7 +4230,8 @@ public final class WatchActivity extends Activity
                     @Override public void run() { showAudioDialog(); }
                 });
         addSettingsRow(list, dialog, IconButton.EQUALIZER, "Equalizer",
-                "", new Runnable() {
+                eqEnabledState() ? "On" : "Off",
+                new Runnable() {
                     @Override public void run() { showEqualizer(); }
                 });
         addSettingsSection(list, "More");
@@ -3958,6 +4259,10 @@ public final class WatchActivity extends Activity
                 new Runnable() {
                     @Override public void run() { toggleComments(true); }
                 });
+        addSettingsRow(list, dialog, IconButton.INFO,
+                "Save diagnostics", "", new Runnable() {
+                    @Override public void run() { saveDiagnostics(); }
+                });
         if (liveMode) {
             // Live chat exists only on a live stream; a dead row on
             // every ordinary video helped nobody.
@@ -3968,6 +4273,7 @@ public final class WatchActivity extends Activity
                         }
                     });
         }
+        trackDialog(dialog);
         Ui.safeShow(this, dialog);
         // Sheet fits content: no wide empty slab in fullscreen.
         Ui.capDialogWidth(this, dialog,
@@ -3996,7 +4302,28 @@ public final class WatchActivity extends Activity
         list.addView(header, params);
     }
 
-    private void addSettingsRow(LinearLayout list,
+    private String repeatLabel() {
+        return PlaybackService.repeatMode == QueueStore.REPEAT_ALL
+                ? "All"
+                : PlaybackService.repeatMode == QueueStore.REPEAT_ONE
+                        ? "One" : "Off";
+    }
+
+    private String captionLanguageLabel() {
+        String name = io.github.shivytyahoo.youglidetube.lite.core
+                .Settings.subtitleName(captionLanguage);
+        if (name.equals(captionLanguage)
+                && captionLanguage.contains("-")) {
+            // "en-US" remembered, list knows "en": show the name.
+            name = io.github.shivytyahoo.youglidetube.lite.core
+                    .Settings.subtitleName(captionLanguage
+                            .substring(0,
+                                    captionLanguage.indexOf('-')));
+        }
+        return name;
+    }
+
+    private LinearLayout addSettingsRow(LinearLayout list,
                                 final AlertDialog dialog, int icon,
                                 String label, String value,
                                 final Runnable action) {
@@ -4004,6 +4331,7 @@ public final class WatchActivity extends Activity
         if (!value.isEmpty()) {
             TextView valueView = Ui.text(this, value, 14,
                     Ui.TEXT_SECONDARY, false);
+            row.setTag(valueView);
             row.addView(valueView);
         }
         TextView chevron = Ui.text(this, "\u203a", 20,
@@ -4022,9 +4350,16 @@ public final class WatchActivity extends Activity
             }
         });
         list.addView(row);
+        return row;
     }
 
-    private void addSettingsToggle(LinearLayout list, int icon,
+    private void setSettingsRowValue(LinearLayout row, String value) {
+        if (row.getTag() instanceof TextView) {
+            ((TextView) row.getTag()).setText(value);
+        }
+    }
+
+    private LinearLayout addSettingsToggle(LinearLayout list, int icon,
                                    String label, boolean initial,
                                    final Runnable action) {
         LinearLayout row = settingsRowBase(icon, label);
@@ -4036,19 +4371,33 @@ public final class WatchActivity extends Activity
                 Ui.dp(this, 14), Ui.dp(this, 5));
         final boolean[] state = {initial};
         row.addView(pill);
+        row.setTag(new Object[]{state, pill});
         row.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 state[0] = !state[0];
                 action.run();
-                pill.setText(state[0] ? "On" : "Off");
-                pill.setTextColor(state[0] ? Color.WHITE
-                        : Ui.TEXT_SECONDARY);
-                pill.setBackground(Ui.rounded(WatchActivity.this,
-                        state[0] ? Ui.ACCENT : Ui.SURFACE_LIGHT, 999));
+                paintSettingsToggle(pill, state[0]);
             }
         });
         list.addView(row);
+        return row;
+    }
+
+    private void paintSettingsToggle(TextView pill, boolean on) {
+        pill.setText(on ? "On" : "Off");
+        pill.setTextColor(on ? Color.WHITE : Ui.TEXT_SECONDARY);
+        pill.setBackground(Ui.rounded(this,
+                on ? Ui.ACCENT : Ui.SURFACE_LIGHT, 999));
+    }
+
+    /** External state change (Repeat row) repaints the toggle. */
+    private void syncSettingsToggle(LinearLayout row, boolean on) {
+        if (row.getTag() instanceof Object[]) {
+            Object[] tag = (Object[]) row.getTag();
+            ((boolean[]) tag[0])[0] = on;
+            paintSettingsToggle((TextView) tag[1], on);
+        }
     }
 
     private LinearLayout settingsRowBase(int icon, String label) {
@@ -4087,7 +4436,15 @@ public final class WatchActivity extends Activity
         final List<Runnable> actions = new ArrayList<Runnable>();
         if (queue.isEmpty()) {
             labels.add("Queue is empty. Long-press a video to add it.");
-            actions.add(null);
+            actions.add(new Runnable() {
+                @Override
+                public void run() {
+                    Ui.safeToast(WatchActivity.this,
+                            "Queue is empty. Long-press a video "
+                                    + "to add it.",
+                            Toast.LENGTH_SHORT);
+                }
+            });
         }
         for (int i = 0; i < queue.size(); i++) {
             final int index = i;
@@ -4382,6 +4739,7 @@ public final class WatchActivity extends Activity
                 Ui.safeDismiss(dialog);
             }
         });
+        trackDialog(dialog);
         Ui.safeShow(WatchActivity.this, dialog);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(
@@ -4441,8 +4799,14 @@ public final class WatchActivity extends Activity
             }
         };
         list.setAdapter(chatAdapter);
+        int chatScreenHeightDp = (int) (getResources()
+                .getDisplayMetrics().heightPixels
+                / getResources().getDisplayMetrics().density);
         box.addView(list, new LinearLayout.LayoutParams(
-                Ui.dp(this, tv ? 520 : 340), Ui.dp(this, tv ? 380 : 340)));
+                Ui.dp(this, tv ? 520 : 340),
+                Ui.dp(this, Math.max(160,
+                        Math.min(tv ? 380 : 340,
+                                chatScreenHeightDp - 200)))));
         // Composer: send through LiveChatApi (web sign-in; the API
         // states plainly when the session cannot send).
         LinearLayout composer = new LinearLayout(this);
@@ -4516,9 +4880,9 @@ public final class WatchActivity extends Activity
                 Ui.safeDismiss(dialog);
             }
         });
-        dialog.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+        trackDialog(dialog, new Runnable() {
             @Override
-            public void onDismiss(android.content.DialogInterface d) {
+            public void run() {
                 if (generation == chatGeneration) {
                     chatOpen = false;
                 }
@@ -4793,6 +5157,7 @@ public final class WatchActivity extends Activity
                     Toast.LENGTH_LONG);
             return;
         }
+        trackDialog(dialog);
         Ui.safeShow(this, dialog);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(
@@ -4917,6 +5282,7 @@ public final class WatchActivity extends Activity
                 postCommentText(text);
             }
         });
+        trackDialog(dialog);
         Ui.safeShow(WatchActivity.this, dialog);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(
@@ -5432,11 +5798,26 @@ public final class WatchActivity extends Activity
                                 commentsTimedOnly);
                     } else {
                         commentSort = index;
+                        // Invalidate any in-flight sort load: Top and
+                        // Newest racing must land in tap order, not
+                        // network order.
+                        commentsGeneration++;
+                        commentsLoading = false;
                         if (index < commentSortTokens.size()
                                 && !commentSortTokens.get(index).isEmpty()) {
                             sortReplacePending = true;
                             loadComments(commentSortTokens.get(index));
                         } else {
+                            sortReplacePending = false;
+                            if (commentsSpinner != null) {
+                                commentsSpinner.setVisibility(
+                                        View.GONE);
+                            }
+                            if (commentsStatus != null
+                                    && commentsAdapter.getCount()
+                                            > 0) {
+                                commentsStatus.setText("");
+                            }
                             commentsAdapter.applyFilter(commentSort,
                                     commentsTimedOnly);
                         }
@@ -5474,6 +5855,36 @@ public final class WatchActivity extends Activity
         commentsList.setDrawSelectorOnTop(true);
         commentsList.setDivider(Ui.color(Ui.SURFACE));
         commentsList.setDividerHeight(1);
+        commentsList.setOnItemClickListener(
+                new AdapterView.OnItemClickListener() {
+                    @Override
+                    public void onItemClick(AdapterView<?> parent,
+                                            View view, int position,
+                                            long id) {
+                        if (position >= 0
+                                && position < commentsAdapter
+                                        .getCount()) {
+                            showCommentMenu(commentsAdapter
+                                    .getItem(position));
+                        }
+                    }
+                });
+        commentsList.setOnItemLongClickListener(
+                new AdapterView.OnItemLongClickListener() {
+                    @Override
+                    public boolean onItemLongClick(
+                            AdapterView<?> parent, View view,
+                            int position, long id) {
+                        if (position < 0
+                                || position >= commentsAdapter
+                                        .getCount()) {
+                            return false;
+                        }
+                        showCommentMenu(commentsAdapter
+                                .getItem(position));
+                        return true;
+                    }
+                });
         commentsList.setOnScrollListener(
                 new AbsListView.OnScrollListener() {
                     @Override
@@ -5591,7 +6002,9 @@ public final class WatchActivity extends Activity
         }
         if (!open && tv) {
             // Closing comments must hand D-pad focus back to the
-            // player, not leave it on a hidden panel.
+            // player, not leave it on a hidden panel. Controls
+            // first: focusing an INVISIBLE overlay fails.
+            setControlsVisible(true);
             focusPlay();
             scheduleHideControls();
         }
@@ -5623,11 +6036,13 @@ public final class WatchActivity extends Activity
                                     .CommentSession session) {
                                 if (isFinishing() || isDestroyed()
                                         || !requestedId.equals(videoId)) {
+                                    resetCommentPostButton();
                                     return;
                                 }
                                 commentWriteSession = session;
                                 if (session.commentsOff) {
                                     resetCommentPostButton();
+                                    restoreCommentDraft(text);
                                     showCommentError(
                                             "Comments are turned off "
                                                     + "for this video.");
@@ -5655,6 +6070,8 @@ public final class WatchActivity extends Activity
                                                     public void onError(
                                                             String message) {
                                                         resetCommentPostButton();
+                                                        restoreCommentDraft(
+                                                                text);
                                                         showCommentError(
                                                                 message);
                                                     }
@@ -5664,9 +6081,20 @@ public final class WatchActivity extends Activity
                             @Override
                             public void onError(String message) {
                                 resetCommentPostButton();
+                                restoreCommentDraft(text);
                                 showCommentError(message);
                             }
                         });
+    }
+
+    /** A failed post must not eat the typed comment. */
+    private void restoreCommentDraft(String text) {
+        if (commentField != null
+                && commentField.getText().toString().trim()
+                        .isEmpty()) {
+            commentField.setText(text);
+            commentField.setSelection(text.length());
+        }
     }
 
     private void showSleepTimer() {
@@ -5722,12 +6150,21 @@ public final class WatchActivity extends Activity
             if (equalizer != null) {
                 equalizer.release();
             }
+        } catch (Exception ignored) {
+        }
+        try {
             if (bassBoost != null) {
                 bassBoost.release();
             }
+        } catch (Exception ignored) {
+        }
+        try {
             if (virtualizer != null) {
                 virtualizer.release();
             }
+        } catch (Exception ignored) {
+        }
+        try {
             if (loudness != null) {
                 loudness.release();
             }
@@ -5754,43 +6191,124 @@ public final class WatchActivity extends Activity
         releaseEqualizer();
         try {
             equalizer = new Equalizer(0, session);
+        } catch (Exception ignored) {
+            equalizer = null;
+        }
+        try {
             bassBoost = new BassBoost(0, session);
+        } catch (Exception ignored) {
+            bassBoost = null;
+        }
+        try {
             virtualizer = new Virtualizer(0, session);
+        } catch (Exception ignored) {
+            virtualizer = null;
+        }
+        try {
             loudness = new LoudnessEnhancer(session);
-            eqSessionId = session;
-        } catch (Exception e) {
-            releaseEqualizer();
+        } catch (Exception ignored) {
+            loudness = null;
+        }
+        if (equalizer == null && bassBoost == null
+                && virtualizer == null && loudness == null) {
             return false;
         }
+        eqSessionId = session;
         // Restore persisted levels onto the fresh session.
         SharedPreferences prefs =
                 getSharedPreferences(PREFS, MODE_PRIVATE);
         boolean on = prefs.getBoolean("eq_enabled", false);
         try {
-            short bands = equalizer.getNumberOfBands();
-            for (short band = 0; band < bands; band++) {
-                int level = prefs.getInt("eq_band_" + band,
-                        Integer.MIN_VALUE);
-                if (level != Integer.MIN_VALUE) {
-                    equalizer.setBandLevel(band, (short) level);
+            if (equalizer != null) {
+                short bands = equalizer.getNumberOfBands();
+                for (short band = 0; band < bands; band++) {
+                    int level = prefs.getInt("eq_band_" + band,
+                            Integer.MIN_VALUE);
+                    if (level != Integer.MIN_VALUE) {
+                        equalizer.setBandLevel(band, (short) level);
+                    }
                 }
             }
-            if (bassBoost.getStrengthSupported()) {
+        } catch (Exception ignored) {
+        }
+        try {
+            if (bassBoost != null
+                    && bassBoost.getStrengthSupported()) {
                 bassBoost.setStrength((short) prefs.getInt(
                         "eq_bass", 0));
             }
-            if (virtualizer.getStrengthSupported()) {
+        } catch (Exception ignored) {
+        }
+        try {
+            if (virtualizer != null
+                    && virtualizer.getStrengthSupported()) {
                 virtualizer.setStrength((short) prefs.getInt(
                         "eq_virtualizer", 0));
             }
-            loudness.setTargetGain(prefs.getInt("eq_loudness", 0));
-            equalizer.setEnabled(on);
-            bassBoost.setEnabled(on);
-            virtualizer.setEnabled(on);
-            loudness.setEnabled(on);
         } catch (Exception ignored) {
         }
+        try {
+            if (loudness != null) {
+                loudness.setTargetGain(
+                        prefs.getInt("eq_loudness", 0));
+            }
+        } catch (Exception ignored) {
+        }
+        setEqEnabled(on, null);
         return true;
+    }
+
+    private boolean eqEnabledState() {
+        try {
+            if (equalizer != null) {
+                return equalizer.getEnabled();
+            }
+            if (bassBoost != null) {
+                return bassBoost.getEnabled();
+            }
+            if (virtualizer != null) {
+                return virtualizer.getEnabled();
+            }
+            if (loudness != null) {
+                return loudness.getEnabled();
+            }
+        } catch (Exception ignored) {
+        }
+        return getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean("eq_enabled", false);
+    }
+
+    /** All effects switch together; the toggle label follows. */
+    private void setEqEnabled(boolean on, Button toggle) {
+        try {
+            if (equalizer != null) {
+                equalizer.setEnabled(on);
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (bassBoost != null) {
+                bassBoost.setEnabled(on);
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (virtualizer != null) {
+                virtualizer.setEnabled(on);
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (loudness != null) {
+                loudness.setEnabled(on);
+            }
+        } catch (Exception ignored) {
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putBoolean("eq_enabled", on).apply();
+        if (toggle != null) {
+            toggle.setText(on ? "Turn off" : "Turn on");
+        }
     }
 
     private void showEqualizer() {
@@ -5817,35 +6335,25 @@ public final class WatchActivity extends Activity
                 Ui.dp(this, Math.max(180,
                         Math.min(460, screenHeightDp - 140)))));
         final Button toggle = Ui.button(this,
-                equalizer.getEnabled() ? "Turn off" : "Turn on");
+                eqEnabledState() ? "Turn off" : "Turn on");
         toggle.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                boolean on = !equalizer.getEnabled();
-                equalizer.setEnabled(on);
-                if (bassBoost != null) {
-                    bassBoost.setEnabled(on);
-                }
-                if (virtualizer != null) {
-                    virtualizer.setEnabled(on);
-                }
-                if (loudness != null) {
-                    loudness.setEnabled(on);
-                }
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putBoolean("eq_enabled", on).apply();
-                toggle.setText(on ? "Turn off" : "Turn on");
+                setEqEnabled(!eqEnabledState(), toggle);
             }
         });
         controls.addView(toggle);
-        short bands = equalizer.getNumberOfBands();
-        final short[] range = equalizer.getBandLevelRange();
+        short bands = equalizer == null ? 0
+                : equalizer.getNumberOfBands();
+        final short[] range = equalizer == null
+                ? new short[]{0, 0} : equalizer.getBandLevelRange();
         for (short band = 0; band < bands; band++) {
             final short b = band;
             int hz = equalizer.getCenterFreq(band) / 1000;
             controls.addView(Ui.text(this, hz + " Hz", 13,
                     Ui.TEXT_SECONDARY, false));
             android.widget.SeekBar seek = new android.widget.SeekBar(this);
+            Ui.styleSeekBar(this, seek);
             seek.setMax(range[1] - range[0]);
             seek.setProgress(equalizer.getBandLevel(band) - range[0]);
             seek.setOnSeekBarChangeListener(
@@ -5857,12 +6365,11 @@ public final class WatchActivity extends Activity
                             if (fromUser) {
                                 short level =
                                         (short) (progress + range[0]);
-                                equalizer.setEnabled(true);
+                                setEqEnabled(true, toggle);
                                 equalizer.setBandLevel(b, level);
                                 getSharedPreferences(PREFS,
                                         MODE_PRIVATE).edit()
                                         .putInt("eq_band_" + b, level)
-                                        .putBoolean("eq_enabled", true)
                                         .apply();
                             }
                         }
@@ -5879,7 +6386,7 @@ public final class WatchActivity extends Activity
                     });
             controls.addView(seek);
         }
-        addEffectSlider(controls, "Bass boost",
+        addEffectSlider(controls, "Bass boost", toggle,
                 bassBoost != null && bassBoost.getStrengthSupported()
                         ? bassBoost.getRoundedStrength() : -1,
                 "eq_bass", new EffectSetter() {
@@ -5891,7 +6398,7 @@ public final class WatchActivity extends Activity
                         }
                     }
                 });
-        addEffectSlider(controls, "Virtualizer",
+        addEffectSlider(controls, "Virtualizer", toggle,
                 virtualizer != null
                         && virtualizer.getStrengthSupported()
                         ? virtualizer.getRoundedStrength() : -1,
@@ -5904,7 +6411,7 @@ public final class WatchActivity extends Activity
                         }
                     }
                 });
-        addEffectSlider(controls, "Loudness",
+        addEffectSlider(controls, "Loudness", toggle,
                 loudness == null ? -1
                         : Math.max(0, Math.min(1000,
                                 Math.round(
@@ -5920,6 +6427,7 @@ public final class WatchActivity extends Activity
                 });
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setView(box).create();
+        trackDialog(dialog);
         Ui.safeShow(this, dialog);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(
@@ -5934,6 +6442,7 @@ public final class WatchActivity extends Activity
 
     /** One 0..1000 effect slider; negative initial hides the row. */
     private void addEffectSlider(LinearLayout controls, String label,
+                                 final Button toggle,
                                  int initial, final String prefKey,
                                  final EffectSetter setter) {
         if (initial < 0) {
@@ -5942,6 +6451,7 @@ public final class WatchActivity extends Activity
         controls.addView(Ui.text(this, label, 13,
                 Ui.TEXT_SECONDARY, false));
         android.widget.SeekBar seek = new android.widget.SeekBar(this);
+        Ui.styleSeekBar(this, seek);
         seek.setMax(1000);
         seek.setProgress(Math.max(0, Math.min(1000, initial)));
         seek.setOnSeekBarChangeListener(
@@ -5952,9 +6462,11 @@ public final class WatchActivity extends Activity
                             boolean fromUser) {
                         if (fromUser) {
                             setter.set(progress);
+                            // Moving any slider turns the whole EQ
+                            // on, toggle label included.
+                            setEqEnabled(true, toggle);
                             getSharedPreferences(PREFS, MODE_PRIVATE)
                                     .edit().putInt(prefKey, progress)
-                                    .putBoolean("eq_enabled", true)
                                     .apply();
                         }
                     }
@@ -6246,6 +6758,18 @@ public final class WatchActivity extends Activity
         private final List<CommentItem> items = new ArrayList<CommentItem>();
         private final java.util.Set<String> expanded =
                 new java.util.HashSet<String>();
+        // Expanded threads live beside the top-level list, not only
+        // inside the visible rows: rebuilding rows for pagination
+        // or a filter used to drop every open thread on the floor.
+        private final java.util.Map<String, List<CommentItem>>
+                repliesByParent =
+                new java.util.HashMap<String, List<CommentItem>>();
+        private final java.util.Map<String, String> replyContinuations =
+                new java.util.HashMap<String, String>();
+        private final java.util.Set<String> repliesLoading =
+                new java.util.HashSet<String>();
+        private int lastSort;
+        private boolean lastTimedOnly;
 
         String keyOf(CommentItem item) {
             return item.author + "|" + item.text;
@@ -6255,72 +6779,146 @@ public final class WatchActivity extends Activity
             return expanded.contains(keyOf(item));
         }
 
-        void insertReplies(CommentItem parent, List<CommentItem> replies) {
-            int at = items.indexOf(parent);
-            if (at < 0) {
-                return;
+        String replyContinuation(CommentItem parent) {
+            return replyContinuations.get(keyOf(parent));
+        }
+
+        boolean hasMoreReplies(CommentItem parent) {
+            String token = replyContinuation(parent);
+            return token != null && !token.isEmpty();
+        }
+
+        void setReplyContinuation(CommentItem parent, String token) {
+            if (token == null || token.isEmpty()) {
+                replyContinuations.remove(keyOf(parent));
+            } else {
+                replyContinuations.put(keyOf(parent), token);
             }
+        }
+
+        boolean markRepliesLoading(CommentItem parent) {
+            return repliesLoading.add(keyOf(parent));
+        }
+
+        void clearRepliesLoading(CommentItem parent) {
+            repliesLoading.remove(keyOf(parent));
+        }
+
+        void insertReplies(CommentItem parent, List<CommentItem> replies) {
             expanded.add(keyOf(parent));
-            for (int i = replies.size() - 1; i >= 0; i--) {
-                CommentItem reply = replies.get(i);
+            List<CommentItem> stored = new ArrayList<CommentItem>();
+            for (CommentItem reply : replies) {
                 reply.repliesToken = parent.repliesToken;
-                if (!items.contains(reply)) {
-                    items.add(at + 1, reply);
+                if (!stored.contains(reply)) {
+                    stored.add(reply);
                 }
             }
-            notifyDataSetChanged();
+            repliesByParent.put(keyOf(parent), stored);
+            rebuildItems();
+        }
+
+        void appendReplies(CommentItem parent, List<CommentItem> more) {
+            expanded.add(keyOf(parent));
+            List<CommentItem> stored = repliesByParent.get(keyOf(parent));
+            if (stored == null) {
+                stored = new ArrayList<CommentItem>();
+                repliesByParent.put(keyOf(parent), stored);
+            }
+            for (CommentItem reply : more) {
+                reply.repliesToken = parent.repliesToken;
+                boolean known = false;
+                for (CommentItem existing : stored) {
+                    if (existing == reply
+                            || keyOf(existing).equals(keyOf(reply))) {
+                        known = true;
+                        break;
+                    }
+                }
+                if (!known) {
+                    stored.add(reply);
+                }
+            }
+            rebuildItems();
         }
 
         void removeReplies(CommentItem parent) {
             expanded.remove(keyOf(parent));
-            int at = items.indexOf(parent);
-            if (at >= 0) {
-                while (at + 1 < items.size()
-                        && items.get(at + 1).isReply) {
-                    items.remove(at + 1);
-                }
-            }
-            notifyDataSetChanged();
+            rebuildItems();
         }
 
         void removeItem(CommentItem item) {
             all.remove(item);
-            items.remove(item);
-            notifyDataSetChanged();
+            expanded.remove(keyOf(item));
+            repliesByParent.remove(keyOf(item));
+            replyContinuations.remove(keyOf(item));
+            for (List<CommentItem> stored : repliesByParent.values()) {
+                stored.remove(item);
+            }
+            rebuildItems();
         }
 
         void setItems(List<CommentItem> fresh) {
             all.clear();
             all.addAll(fresh);
-            items.clear();
-            items.addAll(fresh);
-            notifyDataSetChanged();
+            // A fresh first page (new video/sort/post) starts with
+            // no open threads; stale expanded keys used to leave
+            // "Hide replies" labels over threads that were gone.
+            expanded.clear();
+            repliesByParent.clear();
+            replyContinuations.clear();
+            repliesLoading.clear();
+            rebuildItems();
         }
 
         void addItems(List<CommentItem> fresh) {
             all.addAll(fresh);
-            items.addAll(fresh);
-            notifyDataSetChanged();
+            rebuildItems();
         }
 
         /** Oldest reverses loaded chronological pages; Timed filters. */
         void applyFilter(int sort, boolean timedOnly) {
+            lastSort = sort;
+            lastTimedOnly = timedOnly;
+            rebuildItems();
+        }
+
+        private void rebuildItems() {
             items.clear();
             java.util.regex.Pattern stamp = java.util.regex.Pattern
                     .compile("\\b\\d{1,2}:\\d{2}(:\\d{2})?\\b");
+            List<CommentItem> base = new ArrayList<CommentItem>();
             for (CommentItem item : all) {
-                if (!timedOnly || stamp.matcher(item.text).find()) {
-                    items.add(item);
+                if (!lastTimedOnly
+                        || stamp.matcher(item.text).find()) {
+                    base.add(item);
                 }
             }
-            if (sort == 2) {
-                java.util.Collections.reverse(items);
+            if (lastSort == 2) {
+                java.util.Collections.reverse(base);
+            }
+            for (CommentItem item : base) {
+                items.add(item);
+                if (expanded.contains(keyOf(item))) {
+                    List<CommentItem> stored =
+                            repliesByParent.get(keyOf(item));
+                    if (stored != null) {
+                        items.addAll(stored);
+                    }
+                }
             }
             notifyDataSetChanged();
         }
 
         void clear() {
+            // Everything, not just the visible rows: leftovers in
+            // all/expanded resurrected the previous video's
+            // comments on the next filter rebuild.
+            all.clear();
             items.clear();
+            expanded.clear();
+            repliesByParent.clear();
+            replyContinuations.clear();
+            repliesLoading.clear();
             notifyDataSetChanged();
         }
 
@@ -6446,6 +7044,8 @@ public final class WatchActivity extends Activity
                     Ui.dp(WatchActivity.this, 6));
             reply.setClickable(true);
             reply.setFocusable(true);
+            reply.setBackground(Ui.focusableBackground(
+                    WatchActivity.this, Ui.SURFACE, 999));
             reply.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -6474,14 +7074,21 @@ public final class WatchActivity extends Activity
                     && !"0".equals(item.replyCountText)) {
                 boolean expanded = commentsAdapter.isExpanded(item);
                 TextView replies = Ui.text(WatchActivity.this,
-                        (expanded ? "\u25b4 Hide replies"
+                        (expanded
+                                ? commentsAdapter.hasMoreReplies(item)
+                                        ? "\u25be View more replies"
+                                        : "\u25b4 Hide replies"
                                 : "\u25be View " + item.replyCountText
                                         + " replies"),
                         13, 0xFF6CB2F5, true);
-                replies.setPadding(0, Ui.dp(WatchActivity.this, 4), 0,
-                        Ui.dp(WatchActivity.this, 2));
+                replies.setPadding(Ui.dp(WatchActivity.this, 8),
+                        Ui.dp(WatchActivity.this, 4),
+                        Ui.dp(WatchActivity.this, 8),
+                        Ui.dp(WatchActivity.this, 4));
                 replies.setClickable(true);
                 replies.setFocusable(true);
+                replies.setBackground(Ui.focusableBackground(
+                        WatchActivity.this, Ui.SURFACE, 999));
                 replies.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -6864,7 +7471,14 @@ public final class WatchActivity extends Activity
 
     private void toggleReplies(final CommentItem parent) {
         if (commentsAdapter.isExpanded(parent)) {
-            commentsAdapter.removeReplies(parent);
+            String more = commentsAdapter.replyContinuation(parent);
+            if (more != null && !more.isEmpty()) {
+                // Thread has another page: fetch it instead of
+                // silently truncating the replies at page one.
+                loadMoreReplies(parent, more);
+            } else {
+                commentsAdapter.removeReplies(parent);
+            }
             return;
         }
         if (parent.repliesToken == null
@@ -6873,13 +7487,19 @@ public final class WatchActivity extends Activity
                     android.widget.Toast.LENGTH_SHORT);
             return;
         }
+        if (!commentsAdapter.markRepliesLoading(parent)) {
+            return;
+        }
         Ui.safeToast(this, "Loading replies...",
                 android.widget.Toast.LENGTH_SHORT);
+        final String requestedId = videoId;
         InnerTube.commentReplies(parent.repliesToken,
                 new InnerTube.Callback<CommentsPage>() {
                     @Override
                     public void onResult(CommentsPage page) {
-                        if (isFinishing() || isDestroyed()) {
+                        commentsAdapter.clearRepliesLoading(parent);
+                        if (isFinishing() || isDestroyed()
+                                || !requestedId.equals(videoId)) {
                             return;
                         }
                         if (page.comments.isEmpty()) {
@@ -6888,12 +7508,53 @@ public final class WatchActivity extends Activity
                                     android.widget.Toast.LENGTH_SHORT);
                             return;
                         }
+                        commentsAdapter.setReplyContinuation(parent,
+                                page.continuation);
                         commentsAdapter.insertReplies(parent,
                                 page.comments);
                     }
 
                     @Override
                     public void onError(String message) {
+                        commentsAdapter.clearRepliesLoading(parent);
+                        showCommentError(message);
+                    }
+                });
+    }
+
+    private void loadMoreReplies(final CommentItem parent,
+                                 String token) {
+        if (!commentsAdapter.markRepliesLoading(parent)) {
+            return;
+        }
+        Ui.safeToast(this, "Loading replies...",
+                android.widget.Toast.LENGTH_SHORT);
+        final String requestedId = videoId;
+        InnerTube.commentReplies(token,
+                new InnerTube.Callback<CommentsPage>() {
+                    @Override
+                    public void onResult(CommentsPage page) {
+                        commentsAdapter.clearRepliesLoading(parent);
+                        if (isFinishing() || isDestroyed()
+                                || !requestedId.equals(videoId)) {
+                            return;
+                        }
+                        commentsAdapter.setReplyContinuation(parent,
+                                page.continuation);
+                        if (page.comments.isEmpty()) {
+                            commentsAdapter.notifyDataSetChanged();
+                            Ui.safeToast(WatchActivity.this,
+                                    "No more replies.",
+                                    android.widget.Toast.LENGTH_SHORT);
+                            return;
+                        }
+                        commentsAdapter.appendReplies(parent,
+                                page.comments);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        commentsAdapter.clearRepliesLoading(parent);
                         showCommentError(message);
                     }
                 });
@@ -7099,6 +7760,7 @@ public final class WatchActivity extends Activity
                 });
             }
         });
+        trackDialog(dialog);
         Ui.safeShow(this, dialog);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(
@@ -7126,19 +7788,40 @@ public final class WatchActivity extends Activity
                         && auth.accountHandle().equals(item.author))
                 || (auth.accountName() != null
                         && auth.accountName().equals(item.author));
-        String[] labels = own
-                ? new String[]{"Reply", "Copy text", "Edit", "Delete"}
-                : new String[]{"Reply", "Copy text"};
-        for (final String label : labels) {
+        List<String> labelList = new ArrayList<String>();
+        labelList.add(item.voteState == 1 ? "Unlike" : "Like");
+        labelList.add(item.voteState == -1 ? "Undislike" : "Dislike");
+        labelList.add("Reply");
+        if (!item.isReply && !item.replyCountText.isEmpty()
+                && !"0".equals(item.replyCountText)) {
+            labelList.add(commentsAdapter.isExpanded(item)
+                    ? "Hide replies" : "View replies");
+        }
+        labelList.add("Copy text");
+        if (own) {
+            labelList.add("Edit");
+            labelList.add("Delete");
+        }
+        final Button[] firstButton = new Button[1];
+        for (final String label : labelList) {
             Button button = Ui.button(this, label);
             LinearLayout.LayoutParams params = wrap();
             params.setMargins(0, Ui.dp(this, 8), 0, 0);
             box.addView(button, params);
+            if (firstButton[0] == null) {
+                firstButton[0] = button;
+            }
             button.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     Ui.safeDismiss(dialog);
-                    if ("Reply".equals(label)) {
+                    if ("Like".equals(label)
+                            || "Unlike".equals(label)) {
+                        voteComment(item, 1);
+                    } else if ("Dislike".equals(label)
+                            || "Undislike".equals(label)) {
+                        voteComment(item, -1);
+                    } else if ("Reply".equals(label)) {
                         replyToComment(item);
                     } else if ("Copy text".equals(label)) {
                         android.content.ClipboardManager clipboard =
@@ -7151,9 +7834,16 @@ public final class WatchActivity extends Activity
                         }
                         Ui.safeToast(WatchActivity.this, "Comment copied",
                                 android.widget.Toast.LENGTH_SHORT);
+                    } else if ("View replies".equals(label)
+                            || "Hide replies".equals(label)) {
+                        if (commentsAdapter.isExpanded(item)) {
+                            commentsAdapter.removeReplies(item);
+                        } else {
+                            toggleReplies(item);
+                        }
                     } else if ("Edit".equals(label)) {
                         editCommentItem(item);
-                    } else {
+                    } else if ("Delete".equals(label)) {
                         deleteCommentItem(item);
                     }
                 }
@@ -7169,10 +7859,14 @@ public final class WatchActivity extends Activity
                 Ui.safeDismiss(dialog);
             }
         });
+        trackDialog(dialog);
         Ui.safeShow(this, dialog);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(
                     Ui.color(android.graphics.Color.TRANSPARENT));
+        }
+        if (firstButton[0] != null) {
+            firstButton[0].requestFocus();
         }
     }
 
@@ -7228,6 +7922,7 @@ public final class WatchActivity extends Activity
                 action.onText(text);
             }
         });
+        trackDialog(dialog);
         Ui.safeShow(this, dialog);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(
@@ -7484,6 +8179,17 @@ public final class WatchActivity extends Activity
         upNextEmptyView.setPadding(Ui.dp(this, 8), Ui.dp(this, 8),
                 Ui.dp(this, 8), Ui.dp(this, 8));
         upNextEmptyView.setVisibility(View.GONE);
+        upNextEmptyView.setClickable(true);
+        upNextEmptyView.setFocusable(true);
+        upNextEmptyView.setBackground(
+                Ui.focusableBackground(this, Ui.SURFACE, 12));
+        upNextEmptyView.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                upNextEmptyView.setText("Loading suggestions...");
+                loadUpNext();
+            }
+        });
         panel.addView(upNextEmptyView);
         upNextList = buildUpNextList(null);
         panel.addView(upNextList, new LinearLayout.LayoutParams(
@@ -7609,6 +8315,18 @@ public final class WatchActivity extends Activity
                 retryInAuto();
             }
         });
+        Button diagnostics = Ui.button(this, "Save diagnostics");
+        diagnostics.setTag("diagnostics");
+        LinearLayout.LayoutParams diagnosticsParams = wrap();
+        diagnosticsParams.gravity = Gravity.CENTER_HORIZONTAL;
+        diagnosticsParams.setMargins(0, Ui.dp(this, 10), 0, 0);
+        errorBox.addView(diagnostics, diagnosticsParams);
+        diagnostics.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                saveDiagnostics();
+            }
+        });
         errorBox.setVisibility(View.GONE);
         return errorBox;
     }
@@ -7657,6 +8375,7 @@ public final class WatchActivity extends Activity
             descriptionPanelScroll.scrollTo(0, 0);
             descriptionPanelScroll.requestFocus();
         } else {
+            setControlsVisible(true);
             if (overlayView != null) {
                 focusPlay();
             }
@@ -7688,6 +8407,7 @@ public final class WatchActivity extends Activity
                             + (upNextAdapter == null ? 0
                                     : upNextAdapter.getCount()));
         } else {
+            setControlsVisible(true);
             focusPlay();
             scheduleHideControls();
         }
@@ -7722,17 +8442,36 @@ public final class WatchActivity extends Activity
                     Ui.dp(this, captionBottomMarginDp(visible));
             captionView.setLayoutParams(captionParams);
         }
-        if (visible && tv && overlayView != null && getCurrentFocus() == null) {
-            focusPlay();
-        }
         int visibility = visible ? View.VISIBLE : View.INVISIBLE;
         if (overlayView != null) {
             overlayView.setVisibility(visibility);
-            if (!visible && tv && overlayView.isFocused()) {
-                // An INVISIBLE focused view swallows D-pad focus with
-                // no ring anywhere; release it so the hidden-overlay
-                // key handling owns the remote until controls return.
-                overlayView.clearFocus();
+        }
+        if (tv && visible && overlayView != null) {
+            // Controls up means the ring is visible and owns the
+            // remote, wherever focus drifted before (dialog
+            // dismiss, Skip button expiring, error retry, panel
+            // close). Panels/error keep their own focus.
+            View focus = getCurrentFocus();
+            boolean panelFocus = isDescendant(focus, upNextPanel)
+                    || isDescendant(focus, descriptionPanel)
+                    || isDescendant(focus, commentsPanel)
+                    || isDescendant(focus, errorBox)
+                    || focus == sponsorButton;
+            if (!panelFocus) {
+                overlayView.grabFocus();
+            }
+        }
+        if (tv && !visible) {
+            // An INVISIBLE focused view (or stray focus on the
+            // player frame / Skip button) swallows D-pad focus
+            // with no ring anywhere; release it so the
+            // hidden-overlay key handling owns the remote until
+            // controls return.
+            View focus = getCurrentFocus();
+            if (focus != null && (focus == overlayView
+                    || focus == playerFrame
+                    || focus == sponsorButton)) {
+                focus.clearFocus();
             }
         }
         View root = findViewById(android.R.id.content);
@@ -8390,8 +9129,24 @@ public final class WatchActivity extends Activity
         intent.putExtra(Intent.EXTRA_TEXT, title + "\n" + url);
         try {
             startActivity(Intent.createChooser(intent, "Share video"));
-        } catch (Exception ignored) {
+        } catch (android.content.ActivityNotFoundException e) {
+            copyShareLink(url);
+        } catch (Exception e) {
+            copyShareLink(url);
         }
+    }
+
+    private void copyShareLink(String url) {
+        internalNavigation = false;
+        android.content.ClipboardManager clipboard =
+                (android.content.ClipboardManager)
+                        getSystemService(CLIPBOARD_SERVICE);
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(
+                    android.content.ClipData.newPlainText(
+                            "video link", url));
+        }
+        Ui.safeToast(this, "Link copied", Toast.LENGTH_SHORT);
     }
 
     // --------------------------------------------------------------- gestures
@@ -8722,6 +9477,19 @@ public final class WatchActivity extends Activity
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int code = event.getKeyCode();
+            if (event.getRepeatCount() > 0
+                    && (code == KeyEvent.KEYCODE_DPAD_CENTER
+                    || code == KeyEvent.KEYCODE_ENTER
+                    || code == KeyEvent.KEYCODE_NUMPAD_ENTER
+                    || code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    || code == KeyEvent.KEYCODE_MEDIA_PLAY
+                    || code == KeyEvent.KEYCODE_MEDIA_PAUSE
+                    || code == KeyEvent.KEYCODE_HEADSETHOOK)) {
+                // Held Centre used to activate over and over
+                // (play/pause flapping, dialogs reopening). Arrow
+                // repeat stays: holding Left/Right keeps seeking.
+                return true;
+            }
             if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
                     || code == KeyEvent.KEYCODE_HEADSETHOOK) {
                 togglePlay();
@@ -8773,92 +9541,292 @@ public final class WatchActivity extends Activity
                 return true;
             }
             if (tv) {
+                // The activity owns the remote during playback.
+                // Keys used to depend on which view happened to
+                // hold focus: at an overlay ring edge the overlay
+                // returned false, Android focus search parked
+                // focus on the full-screen player frame (clickable,
+                // hence focusable, no visible ring), and every
+                // later arrow did nothing while each press reset
+                // the auto-hide timer, so the dead state lasted
+                // as long as the user kept pressing. Now routing
+                // depends only on panel/controls/ring state, and
+                // every key below does its job every time.
                 boolean panelOpen = upNextPanel != null
                         && upNextPanel.getVisibility() == View.VISIBLE;
                 boolean descOpen = descriptionPanel != null
                         && descriptionPanel.getVisibility() == View.VISIBLE;
                 boolean commentsShown = commentsPanel != null
                         && commentsPanel.getVisibility() == View.VISIBLE;
-                if (code == KeyEvent.KEYCODE_DPAD_LEFT
-                        && commentsShown
-                        && isDescendant(getCurrentFocus(),
-                                commentsPanel)) {
-                    toggleComments(false);
-                    return true;
-                }
-                if (code == KeyEvent.KEYCODE_DPAD_LEFT
-                        && panelOpen
-                        && isDescendant(getCurrentFocus(),
-                                upNextPanel)) {
-                    toggleUpNextPanel(false);
-                    return true;
-                }
-                if (code == KeyEvent.KEYCODE_DPAD_LEFT
-                        && descOpen
-                        && isDescendant(getCurrentFocus(),
-                                descriptionPanel)) {
-                    toggleDescriptionPanel(false);
-                    return true;
-                }
-                if (!panelOpen && !descOpen && !commentsShown
-                        && code == KeyEvent.KEYCODE_DPAD_DOWN
-                        && controlsVisible && tvPlayFocusAssumed
-                        && getCurrentFocus() == overlayView) {
-                    // Down from Play = suggestions, like the
-                    // official TV app.
-                    tvPlayFocusAssumed = false;
-                    toggleUpNextPanel(true);
-                    return true;
-                }
-                if (code == KeyEvent.KEYCODE_DPAD_LEFT
+                boolean errorShown = errorBox != null
+                        && errorBox.getVisibility() == View.VISIBLE;
+                boolean arrow = code == KeyEvent.KEYCODE_DPAD_LEFT
                         || code == KeyEvent.KEYCODE_DPAD_RIGHT
                         || code == KeyEvent.KEYCODE_DPAD_UP
-                        || code == KeyEvent.KEYCODE_DPAD_DOWN) {
-                    tvPlayFocusAssumed = false;
-                }
-                if (!panelOpen && !descOpen && !commentsShown
-                        && code == KeyEvent.KEYCODE_DPAD_DOWN
-                        && (!controlsVisible || overlayView == null
-                                || overlayView.focusAtBottomEdge())) {
-                    // Remote Down = suggestions (official TV app
-                    // behaviour). Hidden controls or focus already
-                    // on the bottom row: open the Up Next panel
-                    // instead of only waking the overlay / doing
-                    // nothing at the bottom edge.
-                    toggleUpNextPanel(true);
-                    return true;
-                }
-                if (!panelOpen && !descOpen && !commentsShown && !controlsVisible) {
-                    // Hidden overlay: centre toggles play, left/right seek.
-                    if (code == KeyEvent.KEYCODE_DPAD_CENTER
-                            || code == KeyEvent.KEYCODE_ENTER
-                            || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-                        togglePlay();
-                        setControlsVisible(true);
-                        scheduleHideControls();
+                        || code == KeyEvent.KEYCODE_DPAD_DOWN;
+                boolean centre = code == KeyEvent.KEYCODE_DPAD_CENTER
+                        || code == KeyEvent.KEYCODE_ENTER
+                        || code == KeyEvent.KEYCODE_NUMPAD_ENTER;
+                View focus = getCurrentFocus();
+                if (errorShown && (arrow || centre)) {
+                    if (!isDescendant(focus, errorBox)) {
+                        View retry = errorBox.findViewWithTag("retry");
+                        if (retry != null) {
+                            retry.requestFocus();
+                        }
+                        return true;
+                    }
+                    if (arrow) {
+                        // Trap focus inside the error box: walk its
+                        // visible buttons, never out to the overlay
+                        // hidden behind it.
+                        String[] tags = {"retry", "auto",
+                                "diagnostics"};
+                        java.util.List<View> buttons =
+                                new ArrayList<View>();
+                        for (String tag : tags) {
+                            View button =
+                                    errorBox.findViewWithTag(tag);
+                            if (button != null
+                                    && button.getVisibility()
+                                            == View.VISIBLE) {
+                                buttons.add(button);
+                            }
+                        }
+                        int at = buttons.indexOf(focus);
+                        if (at >= 0 && !buttons.isEmpty()) {
+                            int step = code
+                                    == KeyEvent.KEYCODE_DPAD_DOWN
+                                    || code
+                                            == KeyEvent
+                                                    .KEYCODE_DPAD_RIGHT
+                                    ? 1 : -1;
+                            int next = Math.max(0, Math.min(
+                                    buttons.size() - 1, at + step));
+                            buttons.get(next).requestFocus();
+                        }
+                        return true;
+                    }
+                    // Centre on a button: normal click below.
+                } else if (panelOpen || descOpen || commentsShown) {
+                    View panel = commentsShown ? commentsPanel
+                            : descOpen ? descriptionPanel
+                            : upNextPanel;
+                    if ((arrow || centre)
+                            && !isDescendant(focus, panel)) {
+                        // Focus fell out of the panel (list
+                        // refresh, dialog, auto-hide): put it
+                        // back instead of walking the overlay
+                        // ring hidden behind the panel.
+                        View target = commentsShown ? commentsList
+                                : descOpen ? descriptionPanelScroll
+                                : upNextList;
+                        if (target != null) {
+                            target.requestFocus();
+                        }
                         return true;
                     }
                     if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
-                        player.seekBack();
+                        if (commentsShown) {
+                            // Left closes comments only from the
+                            // list itself or the leftmost sort
+                            // chip. Mid-row (Newest chip, Post
+                            // button, reply actions) Left is a
+                            // normal focus move inside the panel.
+                            if (focus == commentsList
+                                    || focus == commentsPanel
+                                    || focus == commentSortChips[0]) {
+                                toggleComments(false);
+                                return true;
+                            }
+                        } else if (descOpen) {
+                            toggleDescriptionPanel(false);
+                            return true;
+                        } else {
+                            toggleUpNextPanel(false);
+                            return true;
+                        }
+                    }
+                    if (arrow && focus != null
+                            && (focus == commentsList
+                            || focus == upNextList
+                            || focus == descriptionPanelScroll)) {
+                        // Lists/scroll keep Up/Down, but at the
+                        // panel edges focus search would land on
+                        // the overlay hidden behind the panel.
+                        if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            return true;
+                        }
+                        if (focus == upNextList
+                                && code == KeyEvent.KEYCODE_DPAD_UP
+                                && upNextList
+                                        .getSelectedItemPosition()
+                                        <= 0
+                                && (upNextEmptyView == null
+                                || upNextEmptyView.getVisibility()
+                                        != View.VISIBLE)) {
+                            return true;
+                        }
+                        if (focus == upNextList
+                                && code == KeyEvent.KEYCODE_DPAD_DOWN
+                                && upNextAdapter != null
+                                && upNextAdapter.getCount() > 0
+                                && upNextList
+                                        .getSelectedItemPosition()
+                                        >= upNextAdapter.getCount()
+                                                - 1) {
+                            // Still page in more at the bottom.
+                            loadMoreUpNext(false);
+                            return true;
+                        }
+                        if (focus == descriptionPanelScroll
+                                && code
+                                        == KeyEvent.KEYCODE_DPAD_UP) {
+                            return true;
+                        }
+                    }
+                    if (arrow && focus != null
+                            && focus != commentsList
+                            && focus != upNextList
+                            && focus != descriptionPanelScroll
+                            && !(focus instanceof
+                                    android.widget.EditText)) {
+                        // Contained focus search for chips/buttons/
+                        // row actions: the next focus must stay in
+                        // the panel, never escape behind it. Lists,
+                        // the description scroll and the text field
+                        // keep their own arrow handling below.
+                        int direction = code
+                                == KeyEvent.KEYCODE_DPAD_LEFT
+                                ? View.FOCUS_LEFT
+                                : code == KeyEvent.KEYCODE_DPAD_RIGHT
+                                        ? View.FOCUS_RIGHT
+                                        : code == KeyEvent
+                                                .KEYCODE_DPAD_UP
+                                                ? View.FOCUS_UP
+                                                : View.FOCUS_DOWN;
+                        View next = android.view.FocusFinder
+                                .getInstance().findNextFocus(
+                                        (ViewGroup) getWindow()
+                                                .getDecorView(),
+                                        focus, direction);
+                        if (next != null
+                                && isDescendant(next, panel)) {
+                            next.requestFocus();
+                        }
+                        return true;
+                    }
+                    // Focus inside the panel: list/scroll keys
+                    // work as before, below.
+                } else if (arrow || centre) {
+                    boolean sponsorShown = sponsorButton != null
+                            && sponsorButton.getVisibility()
+                                    == View.VISIBLE;
+                    if (sponsorShown && focus == sponsorButton) {
+                        if (code == KeyEvent.KEYCODE_DPAD_LEFT
+                                || code == KeyEvent.KEYCODE_DPAD_UP) {
+                            setControlsVisible(true);
+                            scheduleHideControls();
+                            return true;
+                        }
+                        if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                            toggleUpNextPanel(true);
+                            return true;
+                        }
+                        if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            return true;
+                        }
+                        // Centre clicks Skip, below.
+                    } else if (!controlsVisible) {
+                        // Hidden overlay: centre toggles play,
+                        // left/right seek, up wakes controls on
+                        // Play, down opens Up Next.
+                        if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                            toggleUpNextPanel(true);
+                            return true;
+                        }
+                        if (centre) {
+                            togglePlay();
+                        } else if (code
+                                == KeyEvent.KEYCODE_DPAD_LEFT) {
+                            if (player != null) {
+                                player.seekBack();
+                            }
+                        } else if (code
+                                == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            if (player != null) {
+                                player.seekForward();
+                            }
+                        }
                         setControlsVisible(true);
+                        if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                            focusPlay();
+                        }
+                        scheduleHideControls();
+                        return true;
+                    } else if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                        // Down opens Up Next, like the official
+                        // TV app. Only from the top row does it
+                        // first step down to the centre cluster.
+                        if (overlayView != null
+                                && overlayView.isTopRowFocused()) {
+                            overlayView.moveRing(0, 1);
+                            scheduleHideControls();
+                        } else {
+                            toggleUpNextPanel(true);
+                        }
+                        return true;
+                    } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                        setControlsVisible(true);
+                        if (overlayView != null) {
+                            overlayView.moveRing(0, -1);
+                        }
+                        scheduleHideControls();
+                        return true;
+                    } else if (code == KeyEvent.KEYCODE_DPAD_LEFT
+                            || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                        int direction = code
+                                == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1;
+                        if (direction > 0 && sponsorShown
+                                && overlayView != null
+                                && overlayView.focusAtRightEdge()) {
+                            sponsorButton.requestFocus();
+                            scheduleHideControls();
+                            return true;
+                        }
+                        setControlsVisible(true);
+                        if (overlayView == null
+                                || overlayView.isPlayFocused()
+                                || overlayView.isSeekFocused()) {
+                            // On Play/seek bar, left/right seek.
+                            if (player != null) {
+                                if (direction < 0) {
+                                    player.seekBack();
+                                } else {
+                                    player.seekForward();
+                                }
+                            }
+                            if (overlayView != null) {
+                                overlayView.grabFocus();
+                            }
+                        } else {
+                            // On any other control, left/right
+                            // walk the ring, clamped at edges.
+                            overlayView.moveRing(direction, 0);
+                        }
+                        scheduleHideControls();
+                        return true;
+                    } else if (centre) {
+                        setControlsVisible(true);
+                        if (overlayView != null) {
+                            overlayView.grabFocus();
+                            overlayView.activateFocused();
+                        } else {
+                            togglePlay();
+                        }
                         scheduleHideControls();
                         return true;
                     }
-                    if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                        player.seekForward();
-                        setControlsVisible(true);
-                        scheduleHideControls();
-                        return true;
-                    }
-                    if (code == KeyEvent.KEYCODE_DPAD_UP
-                            || code == KeyEvent.KEYCODE_DPAD_DOWN) {
-                        setControlsVisible(true);
-                        scheduleHideControls();
-                        return true;
-                    }
-                }
-                if (controlsVisible) {
-                    scheduleHideControls();
                 }
             }
         }
@@ -8911,7 +9879,7 @@ public final class WatchActivity extends Activity
             toggleUpNextPanel(false);
             return;
         }
-        if (tv && controlsVisible && player != null && player.isPlaying()) {
+        if (tv && controlsVisible) {
             setControlsVisible(false);
             return;
         }
@@ -9138,6 +10106,21 @@ public final class WatchActivity extends Activity
             player.play();
         }
         updateNotification();
+        if (tv && overlayView != null && controlsVisible
+                && (upNextPanel == null
+                        || upNextPanel.getVisibility() != View.VISIBLE)
+                && (descriptionPanel == null
+                        || descriptionPanel.getVisibility()
+                                != View.VISIBLE)
+                && (commentsPanel == null
+                        || commentsPanel.getVisibility()
+                                != View.VISIBLE)
+                && (errorBox == null
+                        || errorBox.getVisibility() != View.VISIBLE)) {
+            // Returning from another screen must not leave the
+            // remote in a focus hole.
+            overlayView.grabFocus();
+        }
     }
 
     @Override
@@ -9171,7 +10154,9 @@ public final class WatchActivity extends Activity
         if (player != null) {
             resumePositionMs = player.getCurrentPosition();
             if (tv) {
-                wasPlaying = player.isPlaying();
+                // getPlayWhenReady, not isPlaying: pausing during
+                // buffering must still resume on return.
+                wasPlaying = player.getPlayWhenReady();
                 player.pause();
             } else if (getSharedPreferences(PREFS, MODE_PRIVATE)
                     .getBoolean("background_play", true)
@@ -9182,7 +10167,7 @@ public final class WatchActivity extends Activity
                 wasPlaying = false;
                 updateNotification();
             } else {
-                wasPlaying = player.isPlaying();
+                wasPlaying = player.getPlayWhenReady();
                 player.pause();
             }
         }
@@ -9218,8 +10203,10 @@ public final class WatchActivity extends Activity
             PlaybackService.detachVideoView("watch-destroy-mini");
             return;
         }
-        if (isFinishing() || tv) {
+        if (isFinishing()) {
             // User left for good (stop): end playback + notification.
+            // A non-finishing TV destroy is recreation: the player
+            // survives it, exactly like on phone.
             if (!tv) {
                 PlaybackService.stop(this);
             }

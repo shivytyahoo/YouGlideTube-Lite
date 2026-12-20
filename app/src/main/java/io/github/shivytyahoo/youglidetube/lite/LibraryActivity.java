@@ -87,6 +87,7 @@ public final class LibraryActivity extends Activity {
     private static final int ACTION_REFRESH_SERVER = 6;
     private static final int ACTION_PLAY_ALL = 7;
     private static final int ACTION_SHUFFLE = 8;
+    private static final int ACTION_SIGN_IN = 9;
 
     private boolean tv;
     private int tab = TAB_PLAYLISTS;
@@ -394,8 +395,9 @@ public final class LibraryActivity extends Activity {
         }
         rows.add(headerRow("Your account"));
         if (!Auth.get(this).signedIn()) {
-            rows.add(noteRow("Sign in from Home to see your account playlists. "
+            rows.add(noteRow("Sign in to see your account playlists. "
                     + "Local playlists work without an account."));
+            rows.add(actionRow(ACTION_SIGN_IN, "Sign in"));
         } else if (serverLoading) {
             rows.add(noteRow("Loading your account playlists..."));
         } else if (serverError != null) {
@@ -673,7 +675,7 @@ public final class LibraryActivity extends Activity {
                 break;
             case ACTION_CLEAR_HISTORY:
                 showOptions("Clear watch history?",
-                        new String[]{"Clear history", "Cancel"},
+                        new String[]{"Clear history", "Cancel"}, 1,
                         new OptionListener() {
                             @Override
                             public void onOption(int index) {
@@ -695,6 +697,9 @@ public final class LibraryActivity extends Activity {
             case ACTION_OPEN_DOWNLOADS:
                 openDownloads(true);
                 break;
+            case ACTION_SIGN_IN:
+                startActivity(new Intent(this, SettingsActivity.class));
+                break;
             case ACTION_PLAY_ALL:
                 playAll(false);
                 break;
@@ -711,7 +716,7 @@ public final class LibraryActivity extends Activity {
                 && row.playlist.server) {
             showOptions(row.playlist.name,
                     new String[]{"Open", "Play all", "Shuffle play",
-                            "Rename / delete"},
+                            "Rename", "Delete playlist"},
                     new OptionListener() {
                         @Override
                         public void onOption(int index) {
@@ -721,10 +726,66 @@ public final class LibraryActivity extends Activity {
                                 playServerPlaylist(row.playlist, false);
                             } else if (index == 2) {
                                 playServerPlaylist(row.playlist, true);
+                            } else if (index == 3) {
+                                showNameDialog("Rename playlist",
+                                        row.playlist.name, "Save",
+                                        new NameListener() {
+                                            @Override
+                                            public void onName(
+                                                    final String name) {
+                                                LibraryStore
+                                                        .renameServerPlaylist(
+                                                        LibraryActivity.this,
+                                                        row.playlist.id, name,
+                                                        new LibraryStore
+                                                                .Callback<Boolean>() {
+                                                            @Override
+                                                            public void onResult(Boolean ok) {
+                                                                if (isFinishing() || isDestroyed()) { return; }
+                                                                row.playlist.name = name;
+                                                                adapter.notifyDataSetChanged();
+                                                                toast("Playlist renamed.");
+                                                            }
+
+                                                            @Override
+                                                            public void onError(String message) {
+                                                                toast(message);
+                                                            }
+                                                        });
+                                            }
+                                        });
                             } else {
-                                toast("Rename and delete are not "
-                                        + "available for account "
-                                        + "playlists in Lite yet.");
+                                showOptions("Delete \"" + row.playlist.name + "\"?",
+                                        new String[]{"Delete", "Cancel"}, 1,
+                                        new OptionListener() {
+                                            @Override
+                                            public void onOption(int confirm) {
+                                                if (confirm != 0) {
+                                                    return;
+                                                }
+                                                LibraryStore
+                                                        .deleteServerPlaylist(
+                                                        LibraryActivity.this,
+                                                        row.playlist.id,
+                                                        new LibraryStore
+                                                                .Callback<Boolean>() {
+                                                            @Override
+                                                            public void onResult(Boolean ok) {
+                                                                if (isFinishing() || isDestroyed()) { return; }
+                                                                if (serverPlaylists != null) {
+                                                                    serverPlaylists.remove(row.playlist);
+                                                                }
+                                                                rebuildRows();
+                                                                toast("Playlist deleted.");
+                                                            }
+
+                                                            @Override
+                                                            public void onError(String message) {
+                                                                toast(message);
+                                                            }
+                                                        });
+                                            }
+                                        });
                             }
                         }
                     });
@@ -759,7 +820,7 @@ public final class LibraryActivity extends Activity {
                                         });
                             } else if (index == 2) {
                                 showOptions("Delete \"" + row.playlist.name + "\"?",
-                                        new String[]{"Delete", "Cancel"},
+                                        new String[]{"Delete", "Cancel"}, 1,
                                         new OptionListener() {
                                             @Override
                                             public void onOption(int confirm) {
@@ -790,14 +851,22 @@ public final class LibraryActivity extends Activity {
             String removeLabel = inHistory ? "Remove from history"
                     : inBuiltIn ? "Remove"
                     : inDetail ? "Remove from playlist" : null;
+            final boolean canMove = inDetail;
             String[] labels = removeLabel == null
                     ? new String[]{"Play"}
+                    : canMove
+                    ? new String[]{"Play", "Move up", "Move down",
+                            removeLabel}
                     : new String[]{"Play", removeLabel};
             showOptions(row.video.title, labels, new OptionListener() {
                 @Override
                 public void onOption(int index) {
                     if (index == 0) {
                         playVideo(row.video);
+                    } else if (canMove && index == 1) {
+                        moveDetailVideo(row, -1);
+                    } else if (canMove && index == 2) {
+                        moveDetailVideo(row, 1);
                     } else if (inHistory) {
                         LibraryStore.removeHistoryItem(
                                 LibraryActivity.this, row.video.id);
@@ -828,6 +897,67 @@ public final class LibraryActivity extends Activity {
             return true;
         }
         return false;
+    }
+
+    private void moveDetailVideo(final Row row, int delta) {
+        int videoIndex = -1;
+        int count = 0;
+        Row neighbour = null;
+        for (Row candidate : rows) {
+            if (candidate.kind != ROW_VIDEO) {
+                continue;
+            }
+            if (candidate == row) {
+                videoIndex = count;
+            }
+            count++;
+        }
+        int target = videoIndex + delta;
+        if (videoIndex < 0 || target < 0 || target >= count) {
+            toast(delta < 0 ? "Already at the top."
+                    : "Already at the bottom.");
+            return;
+        }
+        int seen = 0;
+        for (Row candidate : rows) {
+            if (candidate.kind != ROW_VIDEO) {
+                continue;
+            }
+            if (seen == target) {
+                neighbour = candidate;
+            }
+            seen++;
+        }
+        if (!detail.server) {
+            boolean moved = LibraryStore.moveVideo(this, detail.id,
+                    videoIndex, target);
+            openLocalDetail(detail.id, false);
+            toast(moved ? "Moved." : "Could not move this video.");
+            return;
+        }
+        final Row other = neighbour;
+        LibraryStore.moveServerVideo(this, detail.id, row.setVideoId,
+                delta > 0 && other != null ? other.setVideoId : null,
+                delta < 0 && other != null ? other.setVideoId : null,
+                new LibraryStore.Callback<Boolean>() {
+                    @Override
+                    public void onResult(Boolean ok) {
+                        if (isFinishing() || isDestroyed()) { return; }
+                        int from = rows.indexOf(row);
+                        int to = other == null ? -1 : rows.indexOf(other);
+                        if (from >= 0 && to >= 0) {
+                            rows.remove(from);
+                            rows.add(to, row);
+                            adapter.notifyDataSetChanged();
+                        }
+                        toast("Moved.");
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        toast(message);
+                    }
+                });
     }
 
     private void playServerPlaylist(final Playlist playlist,
@@ -985,8 +1115,17 @@ public final class LibraryActivity extends Activity {
         void onName(String name);
     }
 
-    /** Focusable option list; the first option takes D-pad focus. */
     private void showOptions(String title, final String[] labels,
+                             final OptionListener listener) {
+        showOptions(title, labels, 0, listener);
+    }
+
+    /**
+     * Focusable option list. Destructive confirms pass the Cancel
+     * index so one stray OK cannot delete anything.
+     */
+    private void showOptions(String title, final String[] labels,
+                             int focusIndex,
                              final OptionListener listener) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -999,6 +1138,7 @@ public final class LibraryActivity extends Activity {
         box.addView(titleView);
         final AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
         Button first = null;
+        Button focusButton = null;
         for (int i = 0; i < labels.length; i++) {
             final int index = i;
             Button button = Ui.button(this, labels[i]);
@@ -1018,12 +1158,17 @@ public final class LibraryActivity extends Activity {
             if (first == null) {
                 first = button;
             }
+            if (i == focusIndex) {
+                focusButton = button;
+            }
         }
         Ui.safeShow(LibraryActivity.this, dialog);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(Ui.color(Color.TRANSPARENT));
         }
-        if (first != null) {
+        if (focusButton != null) {
+            focusButton.requestFocus();
+        } else if (first != null) {
             first.requestFocus();
         }
     }

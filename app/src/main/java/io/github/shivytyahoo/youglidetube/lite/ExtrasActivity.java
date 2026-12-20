@@ -83,6 +83,9 @@ public final class ExtrasActivity extends Activity {
 
     private FrameLayout rootFrame;
     private LinearLayout column;
+    /** Async sections render into a reserved box, not at the end. */
+    private LinearLayout actionTarget;
+    private LinearLayout historyBox;
     private TextView status;
     private int focusIndex = -1;
     private boolean resumedOnce;
@@ -163,6 +166,8 @@ public final class ExtrasActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
+        scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         int pad = Ui.dp(this, Ui.isTv(this) ? 40 : 20);
@@ -178,6 +183,19 @@ public final class ExtrasActivity extends Activity {
     }
 
     private void showMode() {
+        // Capture where D-pad focus really is before the rebuild
+        // deletes it (async refreshes used to snap focus back to
+        // a stale click index).
+        View focused = getCurrentFocus();
+        if (focused instanceof Button) {
+            java.util.List<Button> before =
+                    new java.util.ArrayList<Button>();
+            collectButtons(column, before);
+            int at = before.indexOf(focused);
+            if (at >= 0) {
+                focusIndex = at;
+            }
+        }
         column.removeAllViews();
         status = null;
         if (MODE_NOTIFICATIONS.equals(mode)) {
@@ -221,7 +239,10 @@ public final class ExtrasActivity extends Activity {
     }
 
     private void collectButtons(View view, java.util.List<Button> out) {
-        if (view instanceof Button) {
+        if (view.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (view instanceof Button && view.isEnabled()) {
             out.add((Button) view);
         }
         if (view instanceof ViewGroup) {
@@ -249,18 +270,22 @@ public final class ExtrasActivity extends Activity {
         column.addView(status, p);
     }
 
+    private LinearLayout target() {
+        return actionTarget != null ? actionTarget : column;
+    }
+
     private void section(String text) {
         TextView heading = Ui.text(this, text, 16, textColor(), true);
         LinearLayout.LayoutParams p = wrap();
         p.setMargins(0, Ui.dp(this, 18), 0, Ui.dp(this, 8));
-        column.addView(heading, p);
+        target().addView(heading, p);
     }
 
     private void body(String text) {
         TextView view = Ui.text(this, text, 14, secondaryColor(), false);
         LinearLayout.LayoutParams p = wrap();
         p.setMargins(0, 0, 0, Ui.dp(this, 8));
-        column.addView(view, p);
+        target().addView(view, p);
     }
 
     private Button action(String label,
@@ -281,7 +306,7 @@ public final class ExtrasActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         p.setMargins(0, 0, 0, Ui.dp(this, 8));
-        column.addView(button, p);
+        target().addView(button, p);
         return button;
     }
 
@@ -504,6 +529,9 @@ public final class ExtrasActivity extends Activity {
                 loadServerHistory();
             }
         });
+        historyBox = new LinearLayout(this);
+        historyBox.setOrientation(LinearLayout.VERTICAL);
+        column.addView(historyBox, wrap());
         action("Clear account history", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -714,6 +742,16 @@ public final class ExtrasActivity extends Activity {
                     public void onResult(AccountExtras.ServerHistory result) {
                         if (isFinishing() || isDestroyed()) { return; }
                         historyClearToken = result.clearToken;
+                        if (historyBox == null
+                                || historyBox.getParent() == null) {
+                            historyBox = new LinearLayout(
+                                    ExtrasActivity.this);
+                            historyBox.setOrientation(
+                                    LinearLayout.VERTICAL);
+                            column.addView(historyBox, wrap());
+                        }
+                        historyBox.removeAllViews();
+                        actionTarget = historyBox;
                         section("Account history ("
                                 + result.page.videos.size() + ")");
                         if (result.page.videos.isEmpty()) {
@@ -732,6 +770,7 @@ public final class ExtrasActivity extends Activity {
                                         }
                                     });
                         }
+                        actionTarget = null;
                     }
 
                     @Override
@@ -778,16 +817,30 @@ public final class ExtrasActivity extends Activity {
         action("Clear all on this device", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (noticePage != null) {
-                    AccountExtras.clearNotices(
-                            ExtrasActivity.this, noticePage.notices);
-                }
-                NotificationsCheck.clearInbox(ExtrasActivity.this);
-                showMode();
+                confirm("Clear all notifications",
+                        "Clear the account inbox and new uploads "
+                                + "on this device?",
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                if (noticePage != null) {
+                                    AccountExtras.clearNotices(
+                                            ExtrasActivity.this,
+                                            noticePage.notices);
+                                }
+                                NotificationsCheck.clearInbox(
+                                        ExtrasActivity.this);
+                                showMode();
+                            }
+                        });
             }
         });
 
         section("Account inbox");
+        final LinearLayout accountBox = new LinearLayout(this);
+        accountBox.setOrientation(LinearLayout.VERTICAL);
+        column.addView(accountBox, wrap());
+        actionTarget = accountBox;
         if (!Auth.get(this).signedIn()) {
             body("Sign in to see your YouTube notifications. "
                     + "New uploads from your subscriptions still "
@@ -800,16 +853,20 @@ public final class ExtrasActivity extends Activity {
             });
         } else {
             body("Loading…");
+            actionTarget = null;
             AccountExtras.fetchNotifications(this, null,
                     new InnerTube.Callback<AccountExtras.NoticePage>() {
                         @Override
                         public void onResult(AccountExtras.NoticePage page) {
                             if (isFinishing() || isDestroyed()) { return; }
                             noticePage = page;
+                            accountBox.removeAllViews();
+                            actionTarget = accountBox;
                             if (page.notices.isEmpty()) {
                                 body("No notifications the app could read. "
                                         + "Anything unreadable is dropped, "
                                         + "never shown as raw data.");
+                                actionTarget = null;
                                 return;
                             }
                             for (final AccountExtras.Notice notice
@@ -844,7 +901,8 @@ public final class ExtrasActivity extends Activity {
                                         }
                                     }
                                 });
-                                action("Dismiss", new View.OnClickListener() {
+                                action("Dismiss: " + notice.title,
+                                        new View.OnClickListener() {
                                     @Override
                                     public void onClick(View v) {
                                         AccountExtras.dismissNotice(
@@ -853,14 +911,19 @@ public final class ExtrasActivity extends Activity {
                                     }
                                 });
                             }
+                            actionTarget = null;
                         }
 
                         @Override
                         public void onError(String message) {
+                            accountBox.removeAllViews();
+                            actionTarget = accountBox;
                             body(message);
+                            actionTarget = null;
                         }
                     });
         }
+        actionTarget = null;
 
         section("New uploads on this device");
         List<NotificationsCheck.InboxItem> local =
@@ -1318,6 +1381,24 @@ public final class ExtrasActivity extends Activity {
         action("Export backup to a file", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (Ui.isTv(ExtrasActivity.this)) {
+                    // Many TVs have no document picker: write
+                    // straight to Downloads instead.
+                    try {
+                        String saved = Diagnostics.saveTextToDownloads(
+                                ExtrasActivity.this,
+                                "youglidetube-lite-backup.json",
+                                "application/json",
+                                SystemExtras.exportBackup(
+                                        ExtrasActivity.this));
+                        say(saved != null
+                                ? "Backup saved to " + saved
+                                : "Could not save the backup.");
+                    } catch (Exception e) {
+                        say("Export failed: " + e.getMessage());
+                    }
+                    return;
+                }
                 Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE)
                         .setType("application/json")
@@ -1357,6 +1438,40 @@ public final class ExtrasActivity extends Activity {
                 } catch (Exception e) {
                     say("Copy failed: " + e.getMessage());
                 }
+            }
+        });
+        action("Import backup from clipboard", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ClipboardManager clipboard = (ClipboardManager)
+                        getSystemService(Context.CLIPBOARD_SERVICE);
+                CharSequence pasted = null;
+                if (clipboard != null && clipboard.hasPrimaryClip()
+                        && clipboard.getPrimaryClip() != null
+                        && clipboard.getPrimaryClip().getItemCount() > 0) {
+                    pasted = clipboard.getPrimaryClip().getItemAt(0)
+                            .coerceToText(ExtrasActivity.this);
+                }
+                if (pasted == null || pasted.length() == 0) {
+                    say("Clipboard is empty. Copy a backup first, "
+                            + "then import it here.");
+                    return;
+                }
+                SystemExtras.importBackupPasteAsync(ExtrasActivity.this,
+                        pasted.toString(),
+                        new InnerTube.Callback<String>() {
+                            @Override
+                            public void onResult(String summary) {
+                                if (isFinishing() || isDestroyed()) { return; }
+                                say(summary + " Restart Lite so every "
+                                        + "screen picks it up.");
+                            }
+
+                            @Override
+                            public void onError(String message) {
+                                say(message);
+                            }
+                        });
             }
         });
         body("Restoring replaces settings on this device and merges "
@@ -1473,8 +1588,9 @@ public final class ExtrasActivity extends Activity {
                                 SystemExtras.themeBackground(
                                         ExtrasActivity.this));
                     }
-                    say("Theme applied here and in Settings. Other "
-                            + "screens pick it up when they reopen.");
+                    say("Theme applied. The accent colour is used "
+                            + "across the app; the background applies "
+                            + "here and in Settings.");
                     showMode();
                 }
             });
@@ -1740,6 +1856,10 @@ public final class ExtrasActivity extends Activity {
             public void onClick(View v) {
                 pendingDiagnostics = Diagnostics.report(
                         ExtrasActivity.this);
+                if (Ui.isTv(ExtrasActivity.this)) {
+                    saveDiagnosticsToDownloads();
+                    return;
+                }
                 Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("text/plain");
@@ -1811,7 +1931,7 @@ public final class ExtrasActivity extends Activity {
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         tokenField.setTextColor(textColor());
         tokenField.setHintTextColor(secondaryColor());
-        tokenField.setBackground(Ui.rounded(this,
+        tokenField.setBackground(Ui.focusableBackground(this,
                 SystemExtras.themeSurface(this), 8));
         tokenField.setPadding(Ui.dp(this, 14), Ui.dp(this, 10),
                 Ui.dp(this, 14), Ui.dp(this, 10));

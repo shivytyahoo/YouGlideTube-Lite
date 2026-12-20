@@ -13,9 +13,33 @@ No Compose, Hilt, Room, Coil, Ktor, OkHttp, Paging, WorkManager or
 AppCompat. Networking is HttpURLConnection, JSON is org.json, both
 built into Android. The APK is about 1 MB.
 
-Current version: **0.5.2** (versionCode 35), package
+Current version: **0.0.1 Stable** (versionCode 37), package
 `io.github.shivytyahoo.youglidetube.lite`, minSdk 26. The sections
 below are the per-release history, newest first.
+
+## 0.0.1 Stable — full TV audit (same-version update)
+
+On TV the remote could go dead during playback: Down sometimes did
+not open Up Next, and Left/Right often did nothing with no selection
+anywhere, then keys worked again after a while. The player now owns
+the remote keys itself instead of depending on which view happens to
+hold focus — Down always opens Up Next, Left/Right always seek or
+move the visible selection, and focus can no longer escape to an
+invisible trap.
+
+Every TV screen was then audited by remote and fixed: comment
+actions reachable by OK in Watch, Shorts and channel Posts; controls
+return after dialogs; holding OK no longer repeats; Up Next autoplay
+and endless lists no longer stall; reopening a video keeps comments
+and suggestions loading; Shorts rail fits small TVs, Auto quality
+reaches 720p/1080p on TV, a frozen loop frame recovers itself, and
+Shorts gained a speed option. Home, Explore, Channel (new Home tab
+and Videos sort), Music, Library, Downloads, local media, Settings
+and Extras all got the same treatment: focus always visible and
+reachable, no dead buttons, async loads no longer steal the remote,
+empty screens offer a way forward, diagnostics and backup save
+straight to Downloads on TV, and the Mono theme no longer hides the
+focused label.
 
 ## What is in 0.2.2 (top bar, account photo, Shorts, player, comments)
 

@@ -35,8 +35,13 @@ public final class ChannelActivity extends Activity {
     public static final String EXTRA_CHANNEL_ID = "channelId";
     public static final String EXTRA_CHANNEL_NAME = "channelName";
     public static final String EXTRA_CHANNEL_AVATAR = "channelAvatar";
+    /** Optional starting tab: "posts" opens the Posts tab. */
+    public static final String EXTRA_TAB = "tab";
 
-    private static final int MAX_ITEMS = 120;
+    private static final int MAX_ITEMS = 480;
+    // Videos sort tab params (Latest is the plain uploads load).
+    private static final String SORT_OLDEST = "EgZ2aWRlb3PyBgQKAjAA";
+    private static final String SORT_POPULAR = "EgZ2aWRlb3PyBgQKAjIA";
 
     private boolean tv;
     private String channelId;
@@ -87,6 +92,14 @@ public final class ChannelActivity extends Activity {
     private String pendingPostOwnText = "";
     private int pendingPostOwnRetries;
     private View lastPostCard;
+    private View focusInvoker;
+    private int loadMoreRetries;
+    private int postCommentsRetries;
+    private Button communityMoreButton;
+    private LinearLayout sortRow;
+    private final java.util.List<Button> sortButtons =
+            new java.util.ArrayList<Button>();
+    private boolean subscribeHadFocus;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -123,9 +136,18 @@ public final class ChannelActivity extends Activity {
         frame.addView(postSheet, sheetParams);
         setContentView(frame);
         rootView = frame;
+        String startTab = getIntent().getStringExtra(EXTRA_TAB);
+        boolean startPosts = "posts".equals(startTab)
+                || "community".equals(startTab);
+        if (startPosts) {
+            activeTab = "community";
+        }
         markSelectedTab();
         Ui.applySystemBarInsets(rootView);
-        load(null);
+        load(null); // header + uploads; Posts load below if asked
+        if (startPosts) {
+            loadCommunity(null, false);
+        }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher
@@ -137,7 +159,7 @@ public final class ChannelActivity extends Activity {
                         }
                     });
         }
-        if (tv) {
+        if (tv && !startPosts) {
             grid.requestFocus();
         }
     }
@@ -203,6 +225,7 @@ public final class ChannelActivity extends Activity {
         root.addView(buildHeaderActions());
 
         root.addView(buildTabBar());
+        root.addView(buildSortRow());
 
         FrameLayout area = new FrameLayout(this);
         grid = new GridView(this);
@@ -286,6 +309,17 @@ public final class ChannelActivity extends Activity {
                 openPlaylist(playlistAdapter.getItem(position));
             }
         });
+        playlistGrid.setOnItemLongClickListener(
+                new AdapterView.OnItemLongClickListener() {
+                    @Override
+                    public boolean onItemLongClick(AdapterView<?> parent,
+                                                   View view, int position,
+                                                   long id) {
+                        showPlaylistMenu(
+                                playlistAdapter.getItem(position));
+                        return true;
+                    }
+                });
         playlistGrid.setOnScrollListener(new AbsListView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(AbsListView view, int state) {
@@ -309,7 +343,9 @@ public final class ChannelActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         aboutScroll = new android.widget.ScrollView(this);
+        // Reading area: focusable so D-pad scrolls it, with a ring.
         aboutScroll.setFocusable(true);
+        aboutScroll.setFocusableInTouchMode(false);
         aboutScroll.setBackground(Ui.focusableBackground(
                 this, android.graphics.Color.TRANSPARENT, 14));
         aboutBox = new LinearLayout(this);
@@ -324,6 +360,7 @@ public final class ChannelActivity extends Activity {
 
         communityScroll = new android.widget.ScrollView(this);
         communityScroll.setFocusable(false);
+        communityScroll.setFocusableInTouchMode(false);
         communityBox = new LinearLayout(this);
         communityBox.setOrientation(LinearLayout.VERTICAL);
         communityBox.setPadding(Ui.dp(this, 6), Ui.dp(this, 8),
@@ -373,6 +410,8 @@ public final class ChannelActivity extends Activity {
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         tabs.setPadding(Ui.dp(this, 6), Ui.dp(this, 16), 0, Ui.dp(this, 8));
         final String[][] definitions = {
+                {"Home", io.github.shivytyahoo.youglidetube.lite.core
+                        .SearchApi.TAB_HOME},
                 {"Videos", null},
                 {"Shorts", io.github.shivytyahoo.youglidetube.lite.core.SearchApi
                         .TAB_SHORTS},
@@ -382,9 +421,9 @@ public final class ChannelActivity extends Activity {
                         .SearchApi.TAB_PLAYLISTS},
                 {"Posts", "community"},
                 {"About", "about"}};
-        int[] tabIcons = {IconButton.PLAY, IconButton.SHORTS,
-                IconButton.LIVE, IconButton.PLAYLIST, IconButton.COMMENTS,
-                IconButton.INFO};
+        int[] tabIcons = {IconButton.HOME, IconButton.PLAY,
+                IconButton.SHORTS, IconButton.LIVE, IconButton.PLAYLIST,
+                IconButton.COMMENTS, IconButton.INFO};
         int tabIndex = 0;
         for (final String[] definition : definitions) {
             Button button = Ui.buttonWithIcon(this, definition[0],
@@ -406,8 +445,108 @@ public final class ChannelActivity extends Activity {
         android.widget.HorizontalScrollView scroll =
                 new android.widget.HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         scroll.addView(tabs);
         return scroll;
+    }
+
+    /**
+     * Latest/Oldest/Popular chips for the Videos tab. SearchApi
+     * exposes no sort params for Shorts/Live/Playlists, so the row
+     * only shows on Videos.
+     */
+    private View buildSortRow() {
+        sortRow = new LinearLayout(this);
+        sortRow.setOrientation(LinearLayout.HORIZONTAL);
+        sortRow.setPadding(Ui.dp(this, 6), Ui.dp(this, 2), 0,
+                Ui.dp(this, 8));
+        String[][] sorts = {{"Latest", null}, {"Oldest", SORT_OLDEST},
+                {"Popular", SORT_POPULAR}};
+        for (final String[] sort : sorts) {
+            Button chip = Ui.button(this, sort[0]);
+            chip.setTag(sort[1]);
+            chip.setTextSize(13);
+            chip.setMinHeight(Ui.dp(this, 32));
+            chip.setMinimumHeight(Ui.dp(this, 32));
+            chip.setPadding(Ui.dp(this, 12), Ui.dp(this, 4),
+                    Ui.dp(this, 12), Ui.dp(this, 4));
+            LinearLayout.LayoutParams params = new LinearLayout
+                    .LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.setMargins(0, 0, Ui.dp(this, 8), 0);
+            sortRow.addView(chip, params);
+            sortButtons.add(chip);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    selectSort(sort[1]);
+                }
+            });
+        }
+        return sortRow;
+    }
+
+    private static boolean isSortToken(String tab) {
+        return SORT_OLDEST.equals(tab) || SORT_POPULAR.equals(tab);
+    }
+
+    private boolean onVideosTab() {
+        return activeTab == null || isSortToken(activeTab);
+    }
+
+    private void selectSort(String token) {
+        focusInvoker = getCurrentFocus();
+        tabGen++;
+        continuation = null;
+        loadingMore = false;
+        loadMoreRetries = 0;
+        hideMessage();
+        activeTab = token;
+        markSelectedTab();
+        aboutScroll.setVisibility(View.GONE);
+        communityScroll.setVisibility(View.GONE);
+        playlistGrid.setVisibility(View.GONE);
+        grid.setVisibility(View.VISIBLE);
+        if (token == null) {
+            load(null);
+        } else {
+            loadTabPage(token, null, false);
+        }
+    }
+
+    /** Async results may only move focus the user has not parked. */
+    private boolean mayMoveFocus() {
+        View focus = getCurrentFocus();
+        return focus == null || !focus.isShown()
+                || !focus.isAttachedToWindow() || focus == focusInvoker;
+    }
+
+    private void focusIfAllowed(View target) {
+        if (tv && target != null
+                && (mayMoveFocus() || getCurrentFocus() == target)) {
+            target.requestFocus();
+        }
+    }
+
+    private void showKeyboard(final android.widget.EditText field) {
+        if (!tv) {
+            return;
+        }
+        field.post(new Runnable() {
+            @Override
+            public void run() {
+                field.requestFocus();
+                android.view.inputmethod.InputMethodManager imm =
+                        (android.view.inputmethod.InputMethodManager)
+                                getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(field,
+                            android.view.inputmethod
+                                    .InputMethodManager.SHOW_IMPLICIT);
+                }
+            }
+        });
     }
 
     private View buildHeaderActions() {
@@ -493,6 +632,7 @@ public final class ChannelActivity extends Activity {
             return;
         }
         final boolean target = !subscribed;
+        subscribeHadFocus = subscribeButton.hasFocus();
         subscribeButton.setEnabled(false);
         InnerTube.Callback<Boolean> callback =
                 new InnerTube.Callback<Boolean>() {
@@ -500,6 +640,10 @@ public final class ChannelActivity extends Activity {
                     public void onResult(Boolean ok) {
                         if (isFinishing() || isDestroyed()) { return; }
                         subscribeButton.setEnabled(true);
+                        if (tv && (subscribeHadFocus
+                                || getCurrentFocus() == null)) {
+                            subscribeButton.requestFocus();
+                        }
                         subscribed = target;
                         getSharedPreferences("lite_prefs", MODE_PRIVATE)
                                 .edit().putBoolean(
@@ -513,6 +657,10 @@ public final class ChannelActivity extends Activity {
                     public void onError(String message) {
                         if (isFinishing() || isDestroyed()) { return; }
                         subscribeButton.setEnabled(true);
+                        if (tv && (subscribeHadFocus
+                                || getCurrentFocus() == null)) {
+                            subscribeButton.requestFocus();
+                        }
                         toast(message);
                     }
                 };
@@ -544,7 +692,7 @@ public final class ChannelActivity extends Activity {
         field.setSingleLine(true);
         field.setImeOptions(android.view.inputmethod.EditorInfo
                 .IME_ACTION_SEARCH);
-        field.setBackground(Ui.rounded(this, Ui.SURFACE, 12));
+        field.setBackground(Ui.focusableBackground(this, Ui.SURFACE, 12));
         field.setPadding(Ui.dp(this, 14), Ui.dp(this, 12),
                 Ui.dp(this, 14), Ui.dp(this, 12));
         LinearLayout.LayoutParams fieldParams = new LinearLayout.LayoutParams(
@@ -591,12 +739,66 @@ public final class ChannelActivity extends Activity {
                     Ui.color(android.graphics.Color.TRANSPARENT));
         }
         field.requestFocus();
+        showKeyboard(field);
+    }
+
+    /**
+     * After an append/error the user may already sit at the bottom,
+     * so no scroll event will ever fire again. Re-invoke load-more
+     * while still near the end, bounded so a dead continuation or a
+     * page of duplicates cannot loop forever.
+     */
+    private void maybeLoadMoreAgain(final boolean freshAppended) {
+        if (freshAppended) {
+            loadMoreRetries = 0;
+        }
+        if (continuation == null || loadingMore
+                || loadMoreRetries >= 3) {
+            return;
+        }
+        GridView active = playlistGrid.getVisibility() == View.VISIBLE
+                ? playlistGrid : grid;
+        int total = active.getAdapter() == null ? 0
+                : active.getAdapter().getCount();
+        if (total >= MAX_ITEMS
+                || active.getLastVisiblePosition() < total - 8) {
+            return;
+        }
+        loadMoreRetries++;
+        final int gen = tabGen;
+        final String tabAtStart = activeTab;
+        final String token = continuation;
+        continuation = null;
+        loadingMore = true;
+        // Small delay on the error path so a failing server is not
+        // hammered in a tight loop.
+        active.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing() || isDestroyed() || gen != tabGen
+                        || (tabAtStart == null
+                                ? activeTab != null
+                                : !tabAtStart.equals(activeTab))) {
+                    loadingMore = false;
+                    return;
+                }
+                if ("search".equals(activeTab)) {
+                    loadChannelSearch(searchQuery, token, true);
+                } else if (activeTab != null) {
+                    loadTabPage(activeTab, token, true);
+                } else {
+                    load(token);
+                }
+            }
+        }, freshAppended ? 0 : 800);
     }
 
     private void loadChannelSearch(final String text, final String token,
                                    final boolean append) {
         final int gen = append ? tabGen : ++tabGen;
         if (!append) {
+            focusInvoker = getCurrentFocus();
+            loadMoreRetries = 0;
             searchQuery = text;
             activeTab = "search";
             continuation = null;
@@ -630,8 +832,12 @@ public final class ChannelActivity extends Activity {
                                 if (videos.isEmpty()) {
                                     videos.addAll(result.shorts);
                                 }
+                                boolean fresh = true;
                                 if (append) {
-                                    adapter.addItems(dedupeFresh(videos));
+                                    java.util.List<VideoItem> deduped =
+                                            dedupeFresh(videos);
+                                    fresh = !deduped.isEmpty();
+                                    adapter.addItems(deduped);
                                 } else {
                                     adapter.setItems(videos);
                                     grid.setSelection(0);
@@ -641,8 +847,10 @@ public final class ChannelActivity extends Activity {
                                             + "\" on this channel.", false);
                                 } else {
                                     hideMessage();
-                                    if (tv && !append) {
-                                        grid.requestFocus();
+                                    if (!append) {
+                                        focusIfAllowed(grid);
+                                    } else {
+                                        maybeLoadMoreAgain(fresh);
                                     }
                                 }
                             }
@@ -656,8 +864,11 @@ public final class ChannelActivity extends Activity {
                                 loadingMore = false;
                                 if (append) {
                                     continuation = token;
-                                    toast("Could not load more. "
-                                            + "Scroll to retry.");
+                                    if (loadMoreRetries >= 3) {
+                                        toast("Could not load more.");
+                                    } else {
+                                        maybeLoadMoreAgain(false);
+                                    }
                                 } else {
                                     showMessage("Channel search failed.\n"
                                             + message, true);
@@ -685,11 +896,23 @@ public final class ChannelActivity extends Activity {
     private void markSelectedTab() {
         for (Button button : tabButtons) {
             Object tag = button.getTag();
-            boolean selected = activeTab == null ? tag == null
-                    : activeTab.equals(tag);
+            boolean selected = tag == null ? onVideosTab()
+                    : tag.equals(activeTab);
             button.setBackground(Ui.chipBackground(this, selected));
             button.setTextColor(selected
                     ? android.graphics.Color.WHITE : Ui.TEXT_SECONDARY);
+        }
+        for (Button chip : sortButtons) {
+            Object tag = chip.getTag();
+            boolean selected = tag == null ? activeTab == null
+                    : tag.equals(activeTab);
+            chip.setBackground(Ui.chipBackground(this, selected));
+            chip.setTextColor(selected
+                    ? android.graphics.Color.WHITE : Ui.TEXT_SECONDARY);
+        }
+        if (sortRow != null) {
+            sortRow.setVisibility(onVideosTab()
+                    ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -707,13 +930,33 @@ public final class ChannelActivity extends Activity {
             closePostComments();
             return;
         }
+        if (!onVideosTab() || activeTab != null) {
+            // Search results / any other tab: Back lands on the
+            // Videos tab before it leaves the channel.
+            selectTab(null);
+            if (tv) {
+                for (Button button : tabButtons) {
+                    if (button.getTag() == null) {
+                        button.requestFocus();
+                        break;
+                    }
+                }
+            }
+            return;
+        }
         super.onBackPressed();
     }
 
     private void selectTab(String tab) {
+        if (isSortToken(tab)) {
+            selectSort(tab);
+            return;
+        }
+        focusInvoker = getCurrentFocus();
         tabGen++;
         continuation = null;
         loadingMore = false;
+        loadMoreRetries = 0;
         hideMessage();
         if ("search".equals(tab)) {
             if (!searchQuery.isEmpty()) {
@@ -803,10 +1046,25 @@ public final class ChannelActivity extends Activity {
                                             + "community posts.", false);
                                     return;
                                 }
+                                boolean moreHadFocus =
+                                        communityMoreButton != null
+                                                && communityMoreButton
+                                                        .hasFocus();
+                                if (append
+                                        && communityMoreButton != null) {
+                                    communityBox.removeView(
+                                            communityMoreButton);
+                                    communityMoreButton = null;
+                                }
+                                View firstNewCard = null;
                                 for (io.github.shivytyahoo.youglidetube
                                         .lite.core.DiscoveryApi.Post post
                                         : page.posts) {
-                                    communityBox.addView(postCard(post));
+                                    View card = postCard(post);
+                                    communityBox.addView(card);
+                                    if (firstNewCard == null) {
+                                        firstNewCard = card;
+                                    }
                                 }
                                 prefetchPostComments(page.posts);
                                 if (communityContinuation != null) {
@@ -827,20 +1085,34 @@ public final class ChannelActivity extends Activity {
                                             new View.OnClickListener() {
                                                 @Override
                                                 public void onClick(View v) {
-                                                    communityBox.removeView(
-                                                            more);
+                                                    focusInvoker = more;
+                                                    more.setEnabled(false);
+                                                    more.setText(
+                                                            "Loading...");
                                                     loadingMore = true;
                                                     loadCommunity(
                                                             communityContinuation,
                                                             true);
                                                 }
                                             });
+                                    communityMoreButton = more;
                                     communityBox.addView(more);
                                 }
-                                if (tv && !append
-                                        && communityBox.getChildCount() > 0) {
-                                    communityBox.getChildAt(0)
-                                            .requestFocus();
+                                if (!append
+                                        && communityBox.getChildCount()
+                                                > 0) {
+                                    focusIfAllowed(
+                                            communityBox.getChildAt(0));
+                                } else if (append && tv
+                                        && (moreHadFocus
+                                                || getCurrentFocus()
+                                                        == null)) {
+                                    View target = firstNewCard != null
+                                            ? firstNewCard
+                                            : communityMoreButton;
+                                    if (target != null) {
+                                        target.requestFocus();
+                                    }
                                 }
                             }
 
@@ -853,6 +1125,14 @@ public final class ChannelActivity extends Activity {
                                 loadingMore = false;
                                 if (append) {
                                     communityContinuation = token;
+                                    if (communityMoreButton != null) {
+                                        communityMoreButton
+                                                .setEnabled(true);
+                                        communityMoreButton.setText(
+                                                "Load more posts");
+                                        focusIfAllowed(
+                                                communityMoreButton);
+                                    }
                                     toast("Could not load more posts.");
                                 } else {
                                     showMessage("Could not load "
@@ -883,7 +1163,8 @@ public final class ChannelActivity extends Activity {
         }
         card.addView(Ui.text(this, author, 14, Ui.TEXT, true));
         if (!post.text.isEmpty()) {
-            TextView body = Ui.text(this, post.text, 15, Ui.TEXT, false);
+            final TextView body = Ui.text(this, post.text, 15,
+                    Ui.TEXT, false);
             body.setMaxLines(8);
             body.setEllipsize(android.text.TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams bodyParams =
@@ -892,6 +1173,23 @@ public final class ChannelActivity extends Activity {
                             ViewGroup.LayoutParams.WRAP_CONTENT);
             bodyParams.setMargins(0, Ui.dp(this, 8), 0, 0);
             card.addView(body, bodyParams);
+            if (post.text.length() > 280) {
+                final Button more = Ui.button(this, "Read more");
+                more.setTextSize(13);
+                more.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        boolean expanded = body.getMaxLines() != 8;
+                        body.setMaxLines(expanded ? 8 : 40);
+                        body.setEllipsize(expanded
+                                ? android.text.TextUtils
+                                        .TruncateAt.END : null);
+                        more.setText(expanded
+                                ? "Read more" : "Show less");
+                    }
+                });
+                card.addView(more);
+            }
         }
         if (!post.imageUrls.isEmpty()) {
             ImageView image = new ImageView(this);
@@ -923,6 +1221,8 @@ public final class ChannelActivity extends Activity {
             choiceView.setClickable(true);
             choiceView.setFocusable(true);
             choiceView.setContentDescription("Vote: " + choice.text);
+            choiceView.setTag("post-poll-"
+                    + post.poll.indexOf(choice));
             choiceView.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -948,15 +1248,30 @@ public final class ChannelActivity extends Activity {
             noteParams.setMargins(0, Ui.dp(this, 6), 0, 0);
             card.addView(note, noteParams);
         }
+        if (post.sharedVideo != null) {
+            Button shared = Ui.button(this,
+                    "Play video: " + post.sharedVideo.title);
+            shared.setSingleLine(true);
+            shared.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            shared.setMaxWidth(Ui.dp(this, tv ? 640 : 320));
+            LinearLayout.LayoutParams sharedParams =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            sharedParams.setMargins(0, Ui.dp(this, 10), 0, 0);
+            shared.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openVideo(post.sharedVideo);
+                }
+            });
+            card.addView(shared, sharedParams);
+        }
         card.addView(postEngagementRow(post, card));
         card.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (post.sharedVideo != null) {
-                    openVideo(post.sharedVideo);
-                } else {
-                    openPostComments(post, v);
-                }
+                openPostComments(post, v);
             }
         });
         return card;
@@ -990,15 +1305,37 @@ public final class ChannelActivity extends Activity {
                         if (videos.isEmpty()) {
                             videos.addAll(result.shorts);
                         }
+                        boolean playlistsTab = io.github.shivytyahoo
+                                .youglidetube.lite.core.SearchApi
+                                .TAB_PLAYLISTS.equals(tab);
                         if (!result.playlists.isEmpty()
-                                && (videos.isEmpty() || playlistGrid
-                                        .getVisibility() == View.VISIBLE)) {
+                                && (playlistsTab || videos.isEmpty()
+                                        || playlistGrid.getVisibility()
+                                                == View.VISIBLE)) {
+                            // The Playlists tab always shows
+                            // playlists, even when the page also
+                            // carries videos.
+                            int before = playlistAdapter.getCount();
                             showPlaylists(result.playlists, append);
                             hideMessage();
+                            if (append) {
+                                maybeLoadMoreAgain(
+                                        playlistAdapter.getCount()
+                                                > before);
+                            }
                             return;
                         }
+                        if (playlistsTab && !append) {
+                            showMessage("No playlists on this channel "
+                                    + "yet.", false);
+                            return;
+                        }
+                        boolean fresh = true;
                         if (append) {
-                            adapter.addItems(dedupeFresh(videos));
+                            java.util.List<VideoItem> deduped =
+                                    dedupeFresh(videos);
+                            fresh = !deduped.isEmpty();
+                            adapter.addItems(deduped);
                         } else {
                             adapter.setItems(videos);
                             grid.setSelection(0);
@@ -1007,8 +1344,10 @@ public final class ChannelActivity extends Activity {
                             showMessage("Nothing here yet.", false);
                         } else {
                             hideMessage();
-                            if (tv && !append) {
-                                grid.requestFocus();
+                            if (!append) {
+                                focusIfAllowed(grid);
+                            } else {
+                                maybeLoadMoreAgain(fresh);
                             }
                         }
                     }
@@ -1022,7 +1361,11 @@ public final class ChannelActivity extends Activity {
                         loadingMore = false;
                         if (append) {
                             continuation = token;
-                            toast("Could not load more. Scroll to retry.");
+                            if (loadMoreRetries >= 3) {
+                                toast("Could not load more.");
+                            } else {
+                                maybeLoadMoreAgain(false);
+                            }
                         } else {
                             showMessage("Could not load this tab.\n"
                                     + message, true);
@@ -1065,9 +1408,44 @@ public final class ChannelActivity extends Activity {
         aboutScroll.setVisibility(View.GONE);
         communityScroll.setVisibility(View.GONE);
         playlistGrid.setVisibility(View.VISIBLE);
-        if (tv && !append) {
-            playlistGrid.requestFocus();
+        if (!append) {
+            focusIfAllowed(playlistGrid);
         }
+    }
+
+    private void showPlaylistMenu(
+            final PlaylistCardAdapter.Card card) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(Ui.dialogBackground(this));
+        int pad = Ui.dp(this, 20);
+        box.setPadding(pad, pad, pad, pad);
+        TextView heading = Ui.text(this, card.title, 17, Ui.TEXT, true);
+        heading.setMaxLines(2);
+        heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        box.addView(heading);
+        final android.app.AlertDialog dialog =
+                new android.app.AlertDialog.Builder(this).setView(box)
+                        .create();
+        Button open = Ui.button(this, "Open playlist");
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, Ui.dp(this, 10), 0, 0);
+        box.addView(open, params);
+        open.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                openPlaylist(card);
+            }
+        });
+        Ui.safeShow(ChannelActivity.this, dialog);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(
+                    Ui.color(android.graphics.Color.TRANSPARENT));
+        }
+        open.requestFocus();
     }
 
     private void openPlaylist(PlaylistCardAdapter.Card card) {
@@ -1115,6 +1493,10 @@ public final class ChannelActivity extends Activity {
             TextView description = Ui.text(this, "", 15, Ui.TEXT, false);
             description.setLineSpacing(0, 1.25f);
             Ui.setCleanLinks(description, about.description);
+            // Link spans are touch-only; D-pad uses the link rows
+            // below instead of dead stops inside the text.
+            description.setFocusable(false);
+            description.setFocusableInTouchMode(false);
             aboutBox.addView(description);
         }
         addAboutStat(IconButton.SUBSCRIPTIONS, about.subscriberText);
@@ -1140,9 +1522,7 @@ public final class ChannelActivity extends Activity {
         communityScroll.setVisibility(View.GONE);
         aboutScroll.setVisibility(View.VISIBLE);
         aboutScroll.scrollTo(0, 0);
-        if (tv) {
-            aboutScroll.requestFocus();
-        }
+        focusIfAllowed(aboutScroll);
     }
 
     private void addAboutStat(int icon, String text) {
@@ -1277,13 +1657,15 @@ public final class ChannelActivity extends Activity {
                     }
                     adapter.setItems(result.page.videos);
                     grid.setSelection(0);
-                    if (result.page.videos.isEmpty()) {
-                        showMessage("No videos on this channel yet.", false);
+                    if (!onVideosTab()) {
+                        // Opened straight onto Posts: this load only
+                        // filled the header, leave that tab alone.
+                    } else if (result.page.videos.isEmpty()) {
+                        showMessage("No videos on this channel yet.",
+                                false);
                     } else {
                         hideMessage();
-                        if (tv) {
-                            grid.requestFocus();
-                        }
+                        focusIfAllowed(grid);
                     }
                 } else {
                     java.util.Set<String> seen = new java.util.HashSet<String>();
@@ -1298,6 +1680,7 @@ public final class ChannelActivity extends Activity {
                         }
                     }
                     adapter.addItems(fresh);
+                    maybeLoadMoreAgain(!fresh.isEmpty());
                 }
             }
 
@@ -1306,14 +1689,20 @@ public final class ChannelActivity extends Activity {
                 if (gen != tabGen) { return; }
                 spinner.setVisibility(View.GONE);
                 loadingMore = false;
-                if (first) {
+                if (first && !onVideosTab()) {
+                    // Header load behind the Posts tab: stay quiet.
+                } else if (first) {
                     io.github.shivytyahoo.youglidetube.lite.core.Diagnostics
                             .log("Channel load failed: " + message);
                     showMessage("Could not load this channel.\n" + message,
                             true);
                 } else {
                     continuation = token;
-                    toast("Could not load more. Scroll to retry.");
+                    if (loadMoreRetries >= 3) {
+                        toast("Could not load more.");
+                    } else {
+                        maybeLoadMoreAgain(false);
+                    }
                 }
             }
         });
@@ -1321,12 +1710,18 @@ public final class ChannelActivity extends Activity {
 
     private void showMessage(String message, boolean retry) {
         messageText.setText(message);
-        retryButton.setVisibility(retry ? View.VISIBLE : View.GONE);
+        // Empty states are not dead ends: always a focusable action.
+        retryButton.setText(retry ? "Retry" : "Refresh");
+        retryButton.setVisibility(View.VISIBLE);
         View box = ((ViewGroup) grid.getParent()).findViewWithTag("message");
         if (box != null) {
             box.setVisibility(View.VISIBLE);
         }
-        if (tv && retry) {
+        View focus = getCurrentFocus();
+        if (tv && (mayMoveFocus() || focus == grid
+                || focus == playlistGrid
+                || isDescendant(focus, communityBox)
+                || focus == aboutScroll)) {
             retryButton.requestFocus();
         }
     }
@@ -1358,6 +1753,7 @@ public final class ChannelActivity extends Activity {
         box.addView(heading);
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         scroll.addView(box);
         final android.app.AlertDialog dialog =
                 new android.app.AlertDialog.Builder(this).setView(scroll)
@@ -1423,6 +1819,7 @@ public final class ChannelActivity extends Activity {
         box.addView(Ui.text(this, "Save to playlist", 18, Ui.TEXT, true));
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         scroll.addView(box);
         final android.app.AlertDialog dialog =
                 new android.app.AlertDialog.Builder(this).setView(scroll)
@@ -1517,8 +1914,80 @@ public final class ChannelActivity extends Activity {
         startActivity(intent);
     }
 
+    private static boolean isDescendant(android.view.View view,
+                                        android.view.View ancestor) {
+        android.view.View node = view;
+        while (node != null) {
+            if (node == ancestor) {
+                return true;
+            }
+            android.view.ViewParent parent = node.getParent();
+            node = parent instanceof android.view.View
+                    ? (android.view.View) parent : null;
+        }
+        return false;
+    }
+
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (tv && postSheet != null
+                && postSheet.getVisibility()
+                        == android.view.View.VISIBLE
+                && event.getAction()
+                        == android.view.KeyEvent.ACTION_DOWN) {
+            // The post-comments sheet owns the remote while open:
+            // focus must not escape to cards/tabs behind it.
+            int code = event.getKeyCode();
+            boolean arrow = code
+                    == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                    || code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                    || code == android.view.KeyEvent.KEYCODE_DPAD_UP
+                    || code == android.view.KeyEvent.KEYCODE_DPAD_DOWN;
+            boolean centre = code
+                    == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                    || code == android.view.KeyEvent.KEYCODE_ENTER;
+            android.view.View focus = getCurrentFocus();
+            if ((arrow || centre)
+                    && !isDescendant(focus, postSheet)) {
+                postCommentsList.requestFocus();
+                return true;
+            }
+            if (focus == postCommentField
+                    && (code == android.view.KeyEvent.KEYCODE_DPAD_UP
+                            || code == android.view.KeyEvent
+                                    .KEYCODE_DPAD_DOWN)) {
+                // Up/Down leave the composer only inside the sheet.
+                int direction = code
+                        == android.view.KeyEvent.KEYCODE_DPAD_UP
+                        ? android.view.View.FOCUS_UP
+                        : android.view.View.FOCUS_DOWN;
+                android.view.View next =
+                        postSheet.focusSearch(focus, direction);
+                if (next == null || next == focus
+                        || !isDescendant(next, postSheet)) {
+                    return true;
+                }
+                next.requestFocus();
+                return true;
+            }
+            if (arrow && focus != null
+                    && !(focus instanceof android.widget.EditText)) {
+                int direction = code
+                        == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                        ? android.view.View.FOCUS_LEFT
+                        : code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                        ? android.view.View.FOCUS_RIGHT
+                        : code == android.view.KeyEvent.KEYCODE_DPAD_UP
+                        ? android.view.View.FOCUS_UP
+                        : android.view.View.FOCUS_DOWN;
+                android.view.View next =
+                        postSheet.focusSearch(focus, direction);
+                if (next == null || next == focus
+                        || !isDescendant(next, postSheet)) {
+                    return true; // edge: stay in the sheet
+                }
+            }
+        }
         // Long-press OK on a focused card opens the video menu.
         if (tv && event.getAction() == android.view.KeyEvent.ACTION_DOWN
                 && event.getRepeatCount() == 1
@@ -1529,6 +1998,66 @@ public final class ChannelActivity extends Activity {
             if (selected >= 0 && selected < adapter.getCount()) {
                 showVideoMenu(adapter.getItem(selected));
                 return true;
+            }
+        }
+        if (tv && event.getAction() == android.view.KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 1
+                && (event.getKeyCode()
+                        == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                        || event.getKeyCode()
+                                == android.view.KeyEvent.KEYCODE_ENTER)
+                && getCurrentFocus() == playlistGrid) {
+            int selected = playlistGrid.getSelectedItemPosition();
+            if (selected >= 0
+                    && selected < playlistAdapter.getCount()) {
+                showPlaylistMenu(playlistAdapter.getItem(selected));
+                return true;
+            }
+        }
+        if (tv && event.getAction()
+                == android.view.KeyEvent.ACTION_DOWN
+                && getCurrentFocus() == null) {
+            int code = event.getKeyCode();
+            if (code == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                    || code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                    || code == android.view.KeyEvent.KEYCODE_DPAD_UP
+                    || code == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                    || code == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                    || code == android.view.KeyEvent.KEYCODE_ENTER) {
+                // Focus fell out of the window: first key puts a
+                // visible selection back on the active content,
+                // never the header or an empty grid behind a
+                // message.
+                android.view.View messageBox =
+                        ((ViewGroup) grid.getParent())
+                                .findViewWithTag("message");
+                android.view.View target;
+                if (messageBox != null && messageBox.getVisibility()
+                        == android.view.View.VISIBLE) {
+                    target = retryButton;
+                } else if (playlistGrid.getVisibility()
+                        == android.view.View.VISIBLE
+                        && playlistAdapter.getCount() > 0) {
+                    target = playlistGrid;
+                } else if (communityScroll.getVisibility()
+                        == android.view.View.VISIBLE
+                        && communityBox.getChildCount() > 0) {
+                    target = Ui.firstFocusable(communityBox);
+                } else if (aboutScroll.getVisibility()
+                        == android.view.View.VISIBLE) {
+                    target = aboutScroll;
+                } else if (grid.getVisibility()
+                        == android.view.View.VISIBLE
+                        && adapter.getCount() > 0) {
+                    target = grid;
+                } else {
+                    target = Ui.firstFocusable(findViewById(
+                            android.R.id.content));
+                }
+                if (target != null) {
+                    target.requestFocus();
+                    return true;
+                }
             }
         }
         return super.dispatchKeyEvent(event);
@@ -1557,6 +2086,7 @@ public final class ChannelActivity extends Activity {
         rowParams.setMargins(0, Ui.dp(this, 10), 0, 0);
         row.setLayoutParams(rowParams);
         IconButton like = new IconButton(this, IconButton.LIKE, "Like post");
+        like.setTag("post-like");
         like.setFlat(true);
         like.setTint(Ui.TEXT_SECONDARY);
         like.setGlyphFraction(0.58f);
@@ -1575,6 +2105,7 @@ public final class ChannelActivity extends Activity {
         }
         IconButton dislike = new IconButton(this, IconButton.DISLIKE,
                 "Dislike post");
+        dislike.setTag("post-dislike");
         dislike.setFlat(true);
         dislike.setTint(Ui.TEXT_SECONDARY);
         dislike.setGlyphFraction(0.58f);
@@ -1592,6 +2123,7 @@ public final class ChannelActivity extends Activity {
         row.addView(dislike, dislikeParams);
         IconButton comments = new IconButton(this, IconButton.COMMENTS,
                 "Post comments");
+        comments.setTag("post-comments");
         comments.setFlat(true);
         comments.setTint(Ui.TEXT_SECONDARY);
         comments.setGlyphFraction(0.58f);
@@ -1612,6 +2144,7 @@ public final class ChannelActivity extends Activity {
                 Ui.TEXT_SECONDARY, true);
         commentText.setPadding(Ui.dp(this, 4), Ui.dp(this, 8),
                 Ui.dp(this, 8), Ui.dp(this, 8));
+        commentText.setTag("post-comments-text");
         commentText.setClickable(true);
         commentText.setFocusable(true);
         commentText.setBackground(Ui.focusableBackground(this,
@@ -1634,13 +2167,20 @@ public final class ChannelActivity extends Activity {
         }
         ViewGroup parent = (ViewGroup) oldCard.getParent();
         int at = parent.indexOfChild(oldCard);
-        boolean hadFocus = oldCard.hasFocus()
-                || (oldCard.findFocus() != null);
+        View focused = oldCard.findFocus();
+        boolean hadFocus = oldCard.hasFocus() || focused != null;
+        Object role = focused == null ? null : focused.getTag();
         parent.removeViewAt(at);
         View fresh = postCard(post);
         parent.addView(fresh, at);
         if (hadFocus && tv) {
-            fresh.requestFocus();
+            // Land back on the equivalent control (like/dislike/
+            // poll choice/comments), not the whole card. When the
+            // rebuild is async and focus has moved elsewhere,
+            // hadFocus is false and nothing is yanked.
+            View target = role instanceof String
+                    ? fresh.findViewWithTag(role) : null;
+            (target != null ? target : fresh).requestFocus();
         }
         return fresh;
     }
@@ -1681,7 +2221,7 @@ public final class ChannelActivity extends Activity {
                 post.likeText = adjustCountText(post.likeText, -1);
             }
         }
-        refreshPostCard(post, card);
+        final View rebuilt = refreshPostCard(post, card);
         io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
                 .performCommentAction(this, endpoint,
                         new InnerTube.Callback<Boolean>() {
@@ -1698,11 +2238,7 @@ public final class ChannelActivity extends Activity {
                                 post.isLiked = wasLiked;
                                 post.isDisliked = wasDisliked;
                                 post.likeText = wasLikeText;
-                                // Card was rebuilt; find it by rebuilding
-                                // the whole list row is overkill: the
-                                // optimistic card is communityBox child
-                                // with this post; simplest honest path
-                                // is a toast + reload on next open.
+                                refreshPostCard(post, rebuilt);
                                 toast(message);
                             }
                         });
@@ -1751,6 +2287,10 @@ public final class ChannelActivity extends Activity {
                     .log("Poll vote no endpoint");
             return;
         }
+        final boolean[] wasSelected = new boolean[post.poll.size()];
+        for (int i = 0; i < post.poll.size(); i++) {
+            wasSelected[i] = post.poll.get(i).selected;
+        }
         for (io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi
                 .PollChoice c : post.poll) {
             c.selected = c == choice;
@@ -1770,8 +2310,13 @@ public final class ChannelActivity extends Activity {
 
                             @Override
                             public void onError(String message) {
+                                for (int i = 0; i < post.poll.size()
+                                        && i < wasSelected.length; i++) {
+                                    post.poll.get(i).selected =
+                                            wasSelected[i];
+                                }
+                                refreshPostCard(post, rebuilt);
                                 toast(message);
-                                loadCommunity(null, false);
                             }
                         });
     }
@@ -1854,7 +2399,8 @@ public final class ChannelActivity extends Activity {
         int pad = Ui.dp(this, 16);
         sheet.setPadding(pad, Ui.dp(this, 10), pad, pad);
         sheet.setClickable(true);
-        sheet.setFocusable(true);
+        sheet.setFocusable(false);
+        sheet.setFocusableInTouchMode(false);
         View handle = new View(this);
         handle.setBackground(Ui.rounded(this, Ui.BORDER, 999));
         LinearLayout.LayoutParams handleParams =
@@ -1910,6 +2456,24 @@ public final class ChannelActivity extends Activity {
                         }
                     }
                 });
+        postCommentsList.setOnItemClickListener(
+                new AdapterView.OnItemClickListener() {
+                    @Override
+                    public void onItemClick(AdapterView<?> parent,
+                                            View view, int position,
+                                            long id) {
+                        Object item = postCommentsAdapter
+                                .getItem(position);
+                        if (item instanceof io.github.shivytyahoo
+                                .youglidetube.lite.core.Models
+                                .CommentItem) {
+                            showPostCommentMenu(
+                                    (io.github.shivytyahoo
+                                            .youglidetube.lite.core
+                                            .Models.CommentItem) item);
+                        }
+                    }
+                });
         sheet.addView(postCommentsList, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         LinearLayout composer = new LinearLayout(this);
@@ -1920,7 +2484,8 @@ public final class ChannelActivity extends Activity {
         postCommentField.setHintTextColor(Ui.TEXT_SECONDARY);
         postCommentField.setTextColor(Ui.TEXT);
         postCommentField.setSingleLine(true);
-        postCommentField.setBackground(Ui.rounded(this, Ui.SURFACE, 999));
+        postCommentField.setBackground(Ui.focusableBackground(this,
+                Ui.SURFACE, 999));
         postCommentField.setPadding(Ui.dp(this, 16), Ui.dp(this, 10),
                 Ui.dp(this, 16), Ui.dp(this, 10));
         composer.addView(postCommentField, new LinearLayout.LayoutParams(
@@ -1994,8 +2559,33 @@ public final class ChannelActivity extends Activity {
         postSheet.setVisibility(View.GONE);
         postCommentsGen++;
         activePost = null;
-        if (tv && lastPostCard != null) {
-            lastPostCard.requestFocus();
+        if (tv) {
+            // The card may have been rebuilt while the sheet was
+            // open; focusing a detached view fails silently.
+            if (lastPostCard != null
+                    && lastPostCard.isAttachedToWindow()
+                    && lastPostCard.isShown()) {
+                lastPostCard.requestFocus();
+            } else if (communityScroll.getVisibility()
+                    == android.view.View.VISIBLE
+                    && communityBox.getChildCount() > 0) {
+                android.view.View first =
+                        Ui.firstFocusable(communityBox);
+                if (first != null) {
+                    first.requestFocus();
+                }
+            } else if (grid != null
+                    && grid.getVisibility()
+                            == android.view.View.VISIBLE
+                    && adapter.getCount() > 0) {
+                grid.requestFocus();
+            } else {
+                android.view.View first = Ui.firstFocusable(
+                        findViewById(android.R.id.content));
+                if (first != null) {
+                    first.requestFocus();
+                }
+            }
         }
     }
 
@@ -2024,6 +2614,7 @@ public final class ChannelActivity extends Activity {
                                     return;
                                 }
                                 postCommentsLoading = false;
+                                postCommentsRetries = 0;
                                 postCommentsContinuation =
                                         result.page.continuation;
                                 if (!result.createCandidates.isEmpty()) {
@@ -2062,6 +2653,31 @@ public final class ChannelActivity extends Activity {
                                 postCommentsLoading = false;
                                 if (append) {
                                     postCommentsContinuation = token;
+                                    if (postCommentsRetries < 2) {
+                                        // Already at the bottom: no
+                                        // scroll event will retry.
+                                        postCommentsRetries++;
+                                        postCommentsList.postDelayed(
+                                                new Runnable() {
+                                                    @Override
+                                                    public void run() {
+                                                        if (activePost
+                                                                != null
+                                                                && !postCommentsLoading
+                                                                && postCommentsContinuation
+                                                                        != null) {
+                                                            String next =
+                                                                    postCommentsContinuation;
+                                                            postCommentsContinuation =
+                                                                    null;
+                                                            loadPostComments(
+                                                                    next,
+                                                                    true);
+                                                        }
+                                                    }
+                                                }, 800);
+                                        return;
+                                    }
                                 }
                                 postCommentsStatus.setText(
                                         "Could not load comments. "
@@ -2130,6 +2746,10 @@ public final class ChannelActivity extends Activity {
     private void resetPostCommentButton() {
         postCommentButton.setEnabled(true);
         postCommentButton.setText("Post");
+        if (tv && getCurrentFocus() == null
+                && postSheet.getVisibility() == View.VISIBLE) {
+            postCommentButton.requestFocus();
+        }
     }
 
     private void postPostComment(final String text) {
@@ -2318,7 +2938,7 @@ public final class ChannelActivity extends Activity {
         field.setHint("Write a comment");
         field.setHintTextColor(Ui.TEXT_SECONDARY);
         field.setTextColor(Ui.TEXT);
-        field.setBackground(Ui.rounded(this, Ui.SURFACE, 12));
+        field.setBackground(Ui.focusableBackground(this, Ui.SURFACE, 12));
         field.setPadding(Ui.dp(this, 14), Ui.dp(this, 12),
                 Ui.dp(this, 14), Ui.dp(this, 12));
         LinearLayout.LayoutParams fieldParams =
@@ -2340,12 +2960,14 @@ public final class ChannelActivity extends Activity {
                     toast("Write something first.");
                     return;
                 }
-                dialog.dismiss();
+                Ui.safeDismiss(dialog);
                 action.onText(text);
             }
         });
         Ui.safeShow(this, dialog);
         field.requestFocus();
+        field.setSelection(field.getText().length());
+        showKeyboard(field);
     }
 
     private void replyToPostComment(
@@ -2415,7 +3037,8 @@ public final class ChannelActivity extends Activity {
             labels.add("Edit");
             labels.add("Delete");
         }
-        new android.app.AlertDialog.Builder(this)
+        android.app.AlertDialog menuDialog =
+                new android.app.AlertDialog.Builder(this)
                 .setItems(labels.toArray(new String[0]),
                         new android.content.DialogInterface
                                 .OnClickListener() {
@@ -2446,7 +3069,8 @@ public final class ChannelActivity extends Activity {
                                 }
                             }
                         })
-                .show();
+                .create();
+        Ui.safeShow(this, menuDialog);
     }
 
     private void editPostComment(
@@ -2502,7 +3126,8 @@ public final class ChannelActivity extends Activity {
             loadPostComments(null, false);
             return;
         }
-        new android.app.AlertDialog.Builder(this)
+        android.app.AlertDialog deleteDialog =
+                new android.app.AlertDialog.Builder(this)
                 .setTitle("Delete comment?")
                 .setMessage("This comment will be deleted.")
                 .setPositiveButton("Delete",
@@ -2538,7 +3163,8 @@ public final class ChannelActivity extends Activity {
                             }
                         })
                 .setNegativeButton("Cancel", null)
-                .show();
+                .create();
+        Ui.safeShow(this, deleteDialog);
     }
 
     private final class PostCommentsAdapter
@@ -2560,6 +3186,15 @@ public final class ChannelActivity extends Activity {
                 return "id:" + item.commentId;
             }
             return item.author + "|" + item.timeText + "|" + item.text;
+        }
+
+        int indexOfKey(String key) {
+            for (int i = 0; i < items.size(); i++) {
+                if (keyOf(items.get(i)).equals(key)) {
+                    return i;
+                }
+            }
+            return -1;
         }
 
         boolean isExpanded(io.github.shivytyahoo.youglidetube.lite.core
@@ -2665,6 +3300,18 @@ public final class ChannelActivity extends Activity {
         }
 
         private void rebuild() {
+            // Remember the selected comment by key so a rebuild
+            // (vote, replies, fresh page) restores the same row.
+            String selectedKey = null;
+            if (postCommentsList != null
+                    && (postCommentsList.hasFocus()
+                            || postCommentsList.findFocus() != null)) {
+                int selected =
+                        postCommentsList.getSelectedItemPosition();
+                if (selected >= 0 && selected < items.size()) {
+                    selectedKey = keyOf(items.get(selected));
+                }
+            }
             items.clear();
             String expandedParent = null;
             for (io.github.shivytyahoo.youglidetube.lite.core.Models
@@ -2678,6 +3325,20 @@ public final class ChannelActivity extends Activity {
                 }
             }
             notifyDataSetChanged();
+            if (selectedKey != null) {
+                final int at = indexOfKey(selectedKey);
+                if (at >= 0) {
+                    postCommentsList.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            postCommentsList.setSelection(at);
+                            if (getCurrentFocus() == null && tv) {
+                                postCommentsList.requestFocus();
+                            }
+                        }
+                    });
+                }
+            }
         }
 
         @Override

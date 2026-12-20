@@ -184,6 +184,11 @@ public final class Ui {
                 || !root.isEnabled()) {
             return null;
         }
+        if (root instanceof AbsListView
+                && ((AbsListView) root).getCount() == 0) {
+            // An empty list shows no selection: not a focus stop.
+            return null;
+        }
         if (root instanceof ViewGroup
                 && !(root instanceof AbsListView)) {
             ViewGroup group = (ViewGroup) root;
@@ -211,7 +216,7 @@ public final class Ui {
         if (root == null || root.getVisibility() != View.VISIBLE) {
             return null;
         }
-        if (root.isSelected() && root.isFocusable()
+        if (root.isSelected() && root.isFocusable() && root.isEnabled()
                 && !(root instanceof ScrollView)
                 && !(root instanceof HorizontalScrollView)) {
             return root;
@@ -242,6 +247,19 @@ public final class Ui {
         target.post(new Runnable() {
             @Override
             public void run() {
+                if (!target.isShown() || !target.isEnabled()
+                        || !target.isAttachedToWindow()) {
+                    // Content changed while this was queued; land
+                    // on the first real control instead of nowhere.
+                    View parent = target.getParent() instanceof View
+                            ? (View) target.getParent() : null;
+                    View first = parent == null ? null
+                            : firstFocusable(parent);
+                    if (first != null && first != target) {
+                        first.requestFocus();
+                    }
+                    return;
+                }
                 if (target instanceof AbsListView) {
                     AbsListView list = (AbsListView) target;
                     int selected = list.getSelectedItemPosition();
@@ -318,17 +336,18 @@ public final class Ui {
                             return;
                         }
                         View focused = decor.findFocus();
-                        if (focused instanceof AbsListView) {
+                        if (focused != null
+                                && !(focused instanceof ScrollView)
+                                && !(focused instanceof HorizontalScrollView)) {
+                            // Caller pre-focused a control: make
+                            // sure it is scrolled into view, not
+                            // sitting invisible below the fold.
                             focusAndScroll(focused);
                             return;
                         }
-                        if (focused == null
-                                || focused instanceof ScrollView
-                                || focused instanceof HorizontalScrollView) {
-                            View first = firstFocusable(decor);
-                            if (first != null) {
-                                focusAndScroll(first);
-                            }
+                        View first = firstFocusable(decor);
+                        if (first != null) {
+                            focusAndScroll(first);
                         }
                     }
                 });
@@ -365,6 +384,19 @@ public final class Ui {
         }
         android.widget.Toast.makeText(activity.getApplicationContext(),
                 message, duration).show();
+    }
+
+    /**
+     * Text colour on top of the accent fill. The Mono theme accent
+     * is white, so near-white text on a focused button/chip was
+     * white-on-white and invisible.
+     */
+    public static int onAccentText(Context context) {
+        int accent = accent(context);
+        double luminance = (0.299 * Color.red(accent)
+                + 0.587 * Color.green(accent)
+                + 0.114 * Color.blue(accent)) / 255.0;
+        return luminance > 0.6 ? 0xFF111111 : TEXT;
     }
 
     public static int accent(Context context) {
@@ -525,6 +557,14 @@ public final class Ui {
                                 boolean active) {
         TextView chip = text(context, label == null ? "" : label, 13,
                 Color.WHITE, true);
+        chip.setTextColor(new ColorStateList(
+                new int[][]{
+                        {android.R.attr.state_focused,
+                                android.R.attr.state_selected},
+                        {android.R.attr.state_selected},
+                        new int[0]},
+                new int[]{onAccentText(context), onAccentText(context),
+                        Color.WHITE}));
         chip.setBackground(chipBackground(context, active));
         chip.setSelected(active);
         chip.setFocusable(true);
@@ -657,8 +697,13 @@ public final class Ui {
     public static Button buttonWithIcon(Context context, String label,
                                         int icon) {
         Button button = button(context, label);
-        android.graphics.drawable.Drawable glyph =
-                glyphDrawable(context, icon, TEXT, 18);
+        StateListDrawable glyph = new StateListDrawable();
+        glyph.addState(new int[]{android.R.attr.state_focused},
+                glyphDrawable(context, icon, onAccentText(context), 18));
+        glyph.addState(new int[]{android.R.attr.state_pressed},
+                glyphDrawable(context, icon, onAccentText(context), 18));
+        glyph.addState(new int[0],
+                glyphDrawable(context, icon, TEXT, 18));
         button.setCompoundDrawablesWithIntrinsicBounds(glyph, null, null, null);
         button.setCompoundDrawablePadding(dp(context, 7));
         button.setPadding(dp(context, 12), dp(context, 8),
@@ -669,7 +714,13 @@ public final class Ui {
     public static Button button(Context context, String label) {
         Button button = new Button(context);
         button.setText(label);
-        button.setTextColor(TEXT);
+        button.setTextColor(new ColorStateList(
+                new int[][]{
+                        {android.R.attr.state_focused},
+                        {android.R.attr.state_pressed},
+                        new int[0]},
+                new int[]{onAccentText(context), onAccentText(context),
+                        TEXT}));
         button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         // One line always: a squeezed button must never wrap letter by letter.

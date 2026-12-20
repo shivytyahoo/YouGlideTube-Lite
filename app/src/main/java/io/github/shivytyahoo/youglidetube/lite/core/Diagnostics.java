@@ -389,13 +389,19 @@ public final class Diagnostics {
      * when no document provider answers.
      */
     public static String saveToDownloads(Context context, String report) {
-        String name = reportFileName();
-        byte[] bytes = report.getBytes(StandardCharsets.UTF_8);
+        return saveTextToDownloads(context, reportFileName(),
+                "text/plain", report);
+    }
+
+    /** Writes text to Downloads (MediaStore on API 29+). */
+    public static String saveTextToDownloads(Context context, String name,
+                                             String mime, String text) {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                values.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+                values.put(MediaStore.Downloads.MIME_TYPE, mime);
                 values.put(MediaStore.Downloads.RELATIVE_PATH,
                         Environment.DIRECTORY_DOWNLOADS);
                 values.put(MediaStore.Downloads.IS_PENDING, 1);
