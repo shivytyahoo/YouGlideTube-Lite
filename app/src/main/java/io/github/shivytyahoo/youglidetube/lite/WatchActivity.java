@@ -297,6 +297,15 @@ public final class WatchActivity extends Activity
     private Player.Listener playerListener;
     private boolean reattaching;
     private boolean switchingVideo;
+    // A different video was explicitly opened (channel/Home/search
+    // tap creating this page, Up Next, notification) but its stream
+    // has not replaced the playing one yet: PlaybackService still
+    // reports the old video until the resolve lands. adoptServiceVideo
+    // must not "adopt" that old video back over the tap in the
+    // meantime - that discarded the new resolve as stale and the
+    // current video just kept playing. Cleared once the service
+    // reports this page's video.
+    private boolean pendingVideoSwitch;
     private boolean internalNavigation;
     private boolean inPip;
     private boolean pipUiApplied;
@@ -485,6 +494,9 @@ public final class WatchActivity extends Activity
         PlaybackService.controller = this;
         PlaybackService.watchHandler = this;
         PlaybackService.miniActive = false;
+        pendingVideoSwitch = videoId != null
+                && PlaybackService.playerVideoId != null
+                && !videoId.equals(PlaybackService.playerVideoId);
         if (videoId != null
                 && !videoId.equals(PlaybackService.playerVideoId)) {
             sponsorSkipper.reset();
@@ -1571,6 +1583,8 @@ public final class WatchActivity extends Activity
         PlaybackService.controller = this;
         PlaybackService.miniActive = false;
         videoId = newId;
+        pendingVideoSwitch = PlaybackService.playerVideoId != null
+                && !newId.equals(PlaybackService.playerVideoId);
         title = newTitle == null ? "" : newTitle;
         channel = newChannel == null ? "" : newChannel;
         channelId = newChannelId == null ? "" : newChannelId;
@@ -1910,8 +1924,19 @@ public final class WatchActivity extends Activity
      */
     private void adoptServiceVideo() {
         String serviceId = PlaybackService.playerVideoId;
-        if (serviceId == null || serviceId.equals(videoId)
-                || player == null) {
+        if (serviceId != null && serviceId.equals(videoId)) {
+            // The opened video is the playing one now; a later
+            // background advance may be adopted again.
+            pendingVideoSwitch = false;
+            return;
+        }
+        if (pendingVideoSwitch) {
+            // The user explicitly opened a different video and its
+            // stream is still resolving; the service reporting the
+            // old video is expected, not a background advance.
+            return;
+        }
+        if (serviceId == null || player == null) {
             return;
         }
         videoId = serviceId;

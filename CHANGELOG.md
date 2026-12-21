@@ -19,6 +19,12 @@ below are the per-release history, newest first.
 
 ## 0.0.1 Stable — full TV audit (same-version update)
 
+Tapping a different video inside a channel while a video was already
+playing did nothing: the current video just kept playing, however
+many times the other video was tapped. The watch page now keeps the
+video you tapped instead of snapping back to the one already playing
+while the new stream loads. Up Next taps were never affected.
+
 On TV the remote could go dead during playback: Down sometimes did
 not open Up Next, and Left/Right often did nothing with no selection
 anywhere, then keys worked again after a while. The player now owns
