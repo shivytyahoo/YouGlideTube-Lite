@@ -83,6 +83,25 @@ public final class PlaylistActivity extends Activity {
         String privacyExtra =
                 getIntent().getStringExtra(EXTRA_PLAYLIST_PRIVACY);
         privacy = privacyExtra == null ? "" : privacyExtra;
+        // Callers do not always know ownership: a playlist in the
+        // user's own library list is theirs (Watch Later/Liked are
+        // server lists, never privacy/reorder targets here).
+        if (!owned && playlistId != null
+                && !"WL".equals(playlistId)
+                && !"LL".equals(playlistId)) {
+            for (io.github.shivytyahoo.youglidetube.lite.core
+                    .LibraryStore.Playlist mine : io.github
+                    .shivytyahoo.youglidetube.lite.core.LibraryStore
+                    .userPlaylists(this)) {
+                if (playlistId.equals(mine.id)) {
+                    owned = true;
+                    if (privacy.isEmpty()) {
+                        privacy = mine.privacy;
+                    }
+                    break;
+                }
+            }
+        }
         adapter = new VideoGridAdapter(this, tv);
         View root = buildLayout(
                 getIntent().getStringExtra(EXTRA_PLAYLIST_TITLE),

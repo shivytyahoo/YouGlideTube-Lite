@@ -2142,7 +2142,10 @@ public final class MusicActivity extends Activity
                             if (generation == playGeneration
                                     && current != null
                                     && videoId.equals(current.id)) {
-                                skipper.setSegments(segments);
+                                skipper.setSegments(CommunityApi
+                                        .filterSegments(
+                                                MusicActivity.this,
+                                                segments));
                             }
                         }
                     });

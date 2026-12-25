@@ -1983,8 +1983,8 @@ public final class ExtrasActivity extends Activity {
                 }
             });
         }
-        body("Last.fm is not included: it needs an API key pair "
-                + "Lite does not have yet.");
+        body("Last.fm scrobbling lives in Music options and uses "
+                + "your own API key and secret from last.fm/api.");
     }
 
     private void openUrl(String url) {
