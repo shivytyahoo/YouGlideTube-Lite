@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
@@ -126,7 +127,7 @@ public final class SettingsActivity extends Activity {
             return;
         }
         // Theme, account or interests may have changed in Extras.
-        rootBox.setBackgroundColor(SystemExtras.themeBackground(this));
+        Ui.applyThemeBackground(rootBox);
         rebuild(lastFocusIndex);
     }
 
@@ -156,7 +157,7 @@ public final class SettingsActivity extends Activity {
     private View buildLayout() {
         rootBox = new LinearLayout(this);
         rootBox.setOrientation(LinearLayout.VERTICAL);
-        rootBox.setBackgroundColor(SystemExtras.themeBackground(this));
+        Ui.applyThemeBackground(rootBox);
         int side = Ui.dp(this, tv ? 48 : 16);
         rootBox.setPadding(side, Ui.dp(this, tv ? 32 : 16), side,
                 Ui.dp(this, 16));
@@ -547,11 +548,13 @@ public final class SettingsActivity extends Activity {
                 IconButton.SPEED, new RowAction() {
                     @Override
                     public void run() {
-                        String[] labels = new String[Settings.SPEEDS.length];
+                        final float[] presets =
+                                Settings.speedPresets(activity);
+                        String[] labels = new String[presets.length];
                         int selected = 0;
                         for (int i = 0; i < labels.length; i++) {
-                            labels[i] = Settings.speedLabel(Settings.SPEEDS[i]);
-                            if (Settings.SPEEDS[i]
+                            labels[i] = Settings.speedLabel(presets[i]);
+                            if (presets[i]
                                     == Settings.playbackSpeed(activity)) {
                                 selected = i;
                             }
@@ -561,10 +564,22 @@ public final class SettingsActivity extends Activity {
                                     @Override
                                     public void onChosen(int index) {
                                         Settings.setPlaybackSpeed(activity,
-                                                Settings.SPEEDS[index]);
+                                                presets[index]);
                                         rebuild(lastFocusIndex);
                                     }
                                 });
+                    }
+                }));
+
+        specs.add(spec("Playback", "Speed presets",
+                Settings.customSpeedsEnabled(this)
+                        ? "Your own speed list for every picker"
+                        : "Built-in speed list; tap to use your own",
+                Settings.speedPresetsLabel(this),
+                IconButton.SPEED, new RowAction() {
+                    @Override
+                    public void run() {
+                        showSpeedPresets();
                     }
                 }));
 
@@ -752,7 +767,9 @@ public final class SettingsActivity extends Activity {
         specs.add(spec("Appearance", "Themes and backgrounds",
                 tv ? "Preset looks and accent colour"
                         : "Preset looks and animated backgrounds",
-                SystemExtras.THEME_NAMES[SystemExtras.themeIndex(this)],
+                Settings.customThemeEnabled(this) ? "Custom"
+                        : SystemExtras.THEME_NAMES[
+                                SystemExtras.themeIndex(this)],
                 IconButton.RESIZE, openExtras(ExtrasActivity.MODE_THEMES)));
         specs.add(spec("Appearance", "Theme accent",
                 "Colour for focus and highlights",
@@ -775,6 +792,42 @@ public final class SettingsActivity extends Activity {
                                         rebuild(lastFocusIndex);
                                     }
                                 });
+                    }
+                }));
+        specs.add(spec("Appearance", "Custom theme",
+                "Your own accent, background and surface colours",
+                Settings.customThemeEnabled(this) ? "On" : "Off",
+                IconButton.RESIZE, new RowAction() {
+                    @Override
+                    public void run() {
+                        showCustomThemeEditor();
+                    }
+                }));
+        specs.add(spec("Appearance", "Font",
+                "System font used across the app",
+                Settings.FONT_NAMES[Settings.fontIndex(this)],
+                IconButton.DESCRIPTION, new RowAction() {
+                    @Override
+                    public void run() {
+                        showChoice("Font", Settings.FONT_NAMES,
+                                Settings.fontIndex(activity),
+                                new ChoiceListener() {
+                                    @Override
+                                    public void onChosen(int index) {
+                                        Settings.setFontIndex(activity,
+                                                index);
+                                        rebuild(lastFocusIndex);
+                                    }
+                                });
+                    }
+                }));
+        specs.add(spec("Appearance", "Navigation order",
+                "Order of the bottom navigation",
+                Settings.navOrderLabel(this),
+                IconButton.MORE, new RowAction() {
+                    @Override
+                    public void run() {
+                        showNavOrderEditor();
                     }
                 }));
         if (!tv) {
@@ -829,6 +882,89 @@ public final class SettingsActivity extends Activity {
                                         Settings.setContentCountry(activity,
                                                 Settings.COUNTRY_CODES[index]);
                                         resetVisitors();
+                                        rebuild(lastFocusIndex);
+                                    }
+                                });
+                    }
+                }));
+
+        specs.add(toggle("Network", "Use proxy",
+                "App requests and downloads via proxy; playback streams stay direct",
+                Settings.proxyEnabled(this), IconButton.EXPLORE,
+                new RowAction() {
+                    @Override
+                    public void run() {
+                        boolean on = !Settings.proxyEnabled(activity);
+                        Settings.setProxyEnabled(activity, on);
+                        if (on && !Settings.proxyConfigured(activity)) {
+                            toast("Set the proxy host and port below.");
+                        }
+                    }
+                }));
+        specs.add(spec("Network", "Proxy type",
+                "Protocol the proxy server speaks",
+                Settings.PROXY_TYPE_NAMES[Settings.proxyType(this)],
+                IconButton.EXPLORE, new RowAction() {
+                    @Override
+                    public void run() {
+                        showChoice("Proxy type",
+                                Settings.PROXY_TYPE_NAMES,
+                                Settings.proxyType(activity),
+                                new ChoiceListener() {
+                                    @Override
+                                    public void onChosen(int index) {
+                                        Settings.setProxyType(activity,
+                                                index);
+                                        rebuild(lastFocusIndex);
+                                    }
+                                });
+                    }
+                }));
+        specs.add(spec("Network", "Proxy host",
+                "Proxy server address",
+                Settings.proxyHost(this).isEmpty()
+                        ? "Not set" : Settings.proxyHost(this),
+                IconButton.EXPLORE, new RowAction() {
+                    @Override
+                    public void run() {
+                        showTextInput("Proxy host",
+                                Settings.proxyHost(activity),
+                                "e.g. 127.0.0.1", false,
+                                new TextListener() {
+                                    @Override
+                                    public void onText(String text) {
+                                        Settings.setProxyHost(activity,
+                                                text);
+                                        rebuild(lastFocusIndex);
+                                    }
+                                });
+                    }
+                }));
+        specs.add(spec("Network", "Proxy port",
+                "Proxy server port",
+                Settings.proxyPort(this) == 0 ? "Not set"
+                        : String.valueOf(Settings.proxyPort(this)),
+                IconButton.EXPLORE, new RowAction() {
+                    @Override
+                    public void run() {
+                        int port = Settings.proxyPort(activity);
+                        showTextInput("Proxy port",
+                                port == 0 ? "" : String.valueOf(port),
+                                "e.g. 8080", true,
+                                new TextListener() {
+                                    @Override
+                                    public void onText(String text) {
+                                        try {
+                                            int value = Integer.parseInt(
+                                                    text.trim());
+                                            if (value < 1 || value > 65535) {
+                                                throw new NumberFormatException();
+                                            }
+                                            Settings.setProxyPort(activity,
+                                                    value);
+                                        } catch (NumberFormatException e) {
+                                            toast("Port must be 1-65535.");
+                                        }
                                         rebuild(lastFocusIndex);
                                     }
                                 });
@@ -1433,6 +1569,442 @@ public final class SettingsActivity extends Activity {
             save.requestFocus();
         } else {
             copy.requestFocus();
+        }
+    }
+
+
+    // ------------------------------------------- parity settings dialogs
+
+    private interface TextListener {
+        void onText(String text);
+    }
+
+    /** Wi-Fi / mobile quality row; -1 inherits the plain default. */
+    private Spec networkQualitySpec(final String label, final boolean wifi) {
+        final Activity activity = this;
+        int current = wifi ? Settings.wifiQualityHeight(this)
+                : Settings.mobileQualityHeight(this);
+        String network = Settings.onWifiOrEthernet(this)
+                ? "Wi-Fi now" : "Mobile data now";
+        return spec("Playback", label,
+                "Starting quality on " + (wifi ? "Wi-Fi" : "mobile data")
+                        + " (" + network + ", "
+                        + Settings.qualityLabel(
+                                Settings.effectiveQualityHeight(this))
+                        + " in force)",
+                Settings.networkQualityLabel(current),
+                IconButton.QUALITY, new RowAction() {
+                    @Override
+                    public void run() {
+                        int[] values =
+                                new int[Settings.QUALITY_HEIGHTS.length + 1];
+                        String[] labels = new String[values.length];
+                        values[0] = -1;
+                        labels[0] = "Same as default";
+                        int selected = 0;
+                        int stored = wifi
+                                ? Settings.wifiQualityHeight(activity)
+                                : Settings.mobileQualityHeight(activity);
+                        for (int i = 0; i < Settings.QUALITY_HEIGHTS.length;
+                             i++) {
+                            values[i + 1] = Settings.QUALITY_HEIGHTS[i];
+                            labels[i + 1] = Settings.qualityLabel(
+                                    Settings.QUALITY_HEIGHTS[i]);
+                            if (values[i + 1] == stored) {
+                                selected = i + 1;
+                            }
+                        }
+                        final int[] chosen = values;
+                        showChoice(label, labels, selected,
+                                new ChoiceListener() {
+                                    @Override
+                                    public void onChosen(int index) {
+                                        if (wifi) {
+                                            Settings.setWifiQualityHeight(
+                                                    activity, chosen[index]);
+                                        } else {
+                                            Settings.setMobileQualityHeight(
+                                                    activity, chosen[index]);
+                                        }
+                                        rebuild(lastFocusIndex);
+                                    }
+                                });
+                    }
+                });
+    }
+
+    /** One-line text entry; Save and Cancel are D-pad reachable. */
+    private void showTextInput(String title, String initial, String hint,
+                               boolean numeric,
+                               final TextListener listener) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(Ui.dialogBackground(this));
+        int pad = Ui.dp(this, 24);
+        box.setPadding(pad, pad, pad, pad);
+        box.addView(Ui.text(this, title, 18, Ui.TEXT, true));
+        final EditText field = new EditText(this);
+        field.setText(initial == null ? "" : initial);
+        field.setHint(hint);
+        field.setSingleLine(true);
+        field.setTextColor(Ui.TEXT);
+        field.setHintTextColor(Ui.TEXT_SECONDARY);
+        field.setBackground(Ui.focusableBackground(this, Ui.surface(this), 14));
+        field.setPadding(Ui.dp(this, 14), Ui.dp(this, 12),
+                Ui.dp(this, 14), Ui.dp(this, 12));
+        if (numeric) {
+            field.setInputType(InputType.TYPE_CLASS_NUMBER);
+        }
+        field.setSelection(field.getText().length());
+        LinearLayout.LayoutParams fieldParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        fieldParams.setMargins(0, Ui.dp(this, 14), 0, Ui.dp(this, 14));
+        box.addView(field, fieldParams);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        final AlertDialog dialog =
+                new AlertDialog.Builder(this).setView(box).create();
+        Button save = Ui.button(this, "Save");
+        save.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                listener.onText(field.getText().toString().trim());
+            }
+        });
+        buttons.addView(save);
+        Button cancel = Ui.button(this, "Cancel");
+        LinearLayout.LayoutParams cancelParams = wrap();
+        cancelParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                rebuild(lastFocusIndex);
+            }
+        });
+        buttons.addView(cancel, cancelParams);
+        box.addView(buttons);
+        Ui.safeShow(SettingsActivity.this, dialog);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(Ui.color(Color.TRANSPARENT));
+        }
+        field.requestFocus();
+    }
+
+    private void showSpeedPresets() {
+        final Activity activity = this;
+        boolean on = Settings.customSpeedsEnabled(this);
+        showChoice("Speed presets",
+                new String[]{
+                        "Use my preset list: " + (on ? "On" : "Off"),
+                        "Edit preset list",
+                }, 0, new ChoiceListener() {
+                    @Override
+                    public void onChosen(int index) {
+                        if (index == 0) {
+                            boolean enable =
+                                    !Settings.customSpeedsEnabled(activity);
+                            if (enable && Settings.parseSpeedPresets(
+                                    Settings.customSpeedPresetsRaw(activity))
+                                    .length == 0) {
+                                toast("Edit the preset list first.");
+                            } else {
+                                Settings.setCustomSpeedsEnabled(activity,
+                                        enable);
+                            }
+                            rebuild(lastFocusIndex);
+                            return;
+                        }
+                        String raw = Settings.customSpeedPresetsRaw(activity);
+                        showTextInput("Speed presets",
+                                raw.isEmpty() ? "0.5, 0.75, 1, 1.25, 1.5, 2"
+                                        : raw,
+                                "Speeds from 0.25 to 4, comma separated",
+                                false, new TextListener() {
+                                    @Override
+                                    public void onText(String text) {
+                                        if (Settings.parseSpeedPresets(text)
+                                                .length == 0) {
+                                            toast("No valid speeds; "
+                                                    + "use 0.25 to 4.");
+                                        } else {
+                                            Settings.setCustomSpeedPresetsRaw(
+                                                    activity, text);
+                                            Settings.setCustomSpeedsEnabled(
+                                                    activity, true);
+                                            toast("Presets: " + Settings
+                                                    .speedPresetsLabel(
+                                                            activity));
+                                        }
+                                        rebuild(lastFocusIndex);
+                                    }
+                                });
+                    }
+                });
+    }
+
+    private static final String[] BG_PALETTE_NAMES = {
+            "Midnight", "Blue-black", "Ocean", "Forest", "Grape",
+            "Ember", "Pure black", "Paper", "White",
+    };
+    private static final int[] BG_PALETTE = {
+            0xFF0F0F0F, 0xFF0A0C12, 0xFF07131F, 0xFF0A1710, 0xFF150B24,
+            0xFF1A0E06, 0xFF000000, 0xFFF7F7F7, 0xFFFFFFFF,
+    };
+    private static final String[] SURFACE_PALETTE_NAMES = {
+            "Charcoal", "Slate", "Ocean", "Forest", "Grape", "Ember",
+            "Graphite", "Light grey", "White",
+    };
+    private static final int[] SURFACE_PALETTE = {
+            0xFF1F1F1F, 0xFF151922, 0xFF10283C, 0xFF16301F, 0xFF271645,
+            0xFF33200F, 0xFF232323, 0xFFEDEDED, 0xFFFFFFFF,
+    };
+
+    /**
+     * Custom theme editor: accent, background and surface, each from
+     * a palette or a typed hex value. Every pick is saved at once
+     * through Settings.setCustomTheme and the editor reopens with
+     * the new colours in force, so what is shown is what is stored.
+     */
+    private void showCustomThemeEditor() {
+        final Activity activity = this;
+        final int accent = Ui.accent(this);
+        final int background = Ui.background(this);
+        final int surface = Ui.surface(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(Ui.dialogBackground(this));
+        int pad = Ui.dp(this, 24);
+        box.setPadding(pad, pad, pad, pad);
+        box.addView(Ui.text(this, "Custom theme", 18, Ui.TEXT, true));
+        TextView note = Ui.text(this,
+                "Colours apply across the app as you pick them.", 13,
+                Ui.TEXT_SECONDARY, false);
+        LinearLayout.LayoutParams noteParams = wrap();
+        noteParams.setMargins(0, Ui.dp(this, 6), 0, Ui.dp(this, 12));
+        box.addView(note, noteParams);
+        final AlertDialog dialog =
+                new AlertDialog.Builder(this).setView(box).create();
+        Button accentButton = themeColorButton("Accent", accent);
+        accentButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                showColorChoice("Accent colour", accent,
+                        Settings.ACCENT_NAMES, Settings.ACCENT_COLORS,
+                        new ColorListener() {
+                            @Override
+                            public void onColor(int color) {
+                                Settings.setCustomTheme(activity, color,
+                                        background, surface);
+                                afterThemeEdit();
+                            }
+                        });
+            }
+        });
+        box.addView(accentButton, themeButtonParams(true));
+        Button bgButton = themeColorButton("Background", background);
+        bgButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                showColorChoice("Background colour", background,
+                        BG_PALETTE_NAMES, BG_PALETTE,
+                        new ColorListener() {
+                            @Override
+                            public void onColor(int color) {
+                                Settings.setCustomTheme(activity, accent,
+                                        color, surface);
+                                afterThemeEdit();
+                            }
+                        });
+            }
+        });
+        box.addView(bgButton, themeButtonParams(false));
+        Button surfaceButton = themeColorButton("Surface", surface);
+        surfaceButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                showColorChoice("Surface colour", surface,
+                        SURFACE_PALETTE_NAMES, SURFACE_PALETTE,
+                        new ColorListener() {
+                            @Override
+                            public void onColor(int color) {
+                                Settings.setCustomTheme(activity, accent,
+                                        background, color);
+                                afterThemeEdit();
+                            }
+                        });
+            }
+        });
+        box.addView(surfaceButton, themeButtonParams(false));
+        Button close = Ui.button(this, "Done");
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                rebuild(lastFocusIndex);
+            }
+        });
+        box.addView(close, themeButtonParams(false));
+        Ui.safeShow(SettingsActivity.this, dialog);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(Ui.color(Color.TRANSPARENT));
+        }
+        accentButton.requestFocus();
+    }
+
+    private void afterThemeEdit() {
+        Ui.applyThemeBackground(rootBox);
+        rebuild(lastFocusIndex);
+        showCustomThemeEditor();
+    }
+
+    private LinearLayout.LayoutParams themeButtonParams(boolean first) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, Ui.dp(this, first ? 0 : 8), 0, 0);
+        return params;
+    }
+
+    /** Editor row button with a colour swatch before its label. */
+    private Button themeColorButton(String label, int color) {
+        Button button = Ui.button(this,
+                label + "  " + Settings.colorHex(color));
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        GradientDrawable swatch = new GradientDrawable();
+        swatch.setShape(GradientDrawable.OVAL);
+        swatch.setColor(color);
+        swatch.setStroke(Ui.dp(this, 1), Ui.BORDER);
+        int size = Ui.dp(this, 20);
+        swatch.setSize(size, size);
+        button.setCompoundDrawablesWithIntrinsicBounds(
+                swatch, null, null, null);
+        button.setCompoundDrawablePadding(Ui.dp(this, 10));
+        return button;
+    }
+
+    private interface ColorListener {
+        void onColor(int color);
+    }
+
+    /** Palette choice plus a typed #RRGGBB entry at the end. */
+    private void showColorChoice(final String title, final int current,
+                                 String[] names, final int[] colors,
+                                 final ColorListener listener) {
+        String[] labels = new String[names.length + 1];
+        int selected = names.length;
+        for (int i = 0; i < names.length; i++) {
+            labels[i] = names[i] + "  " + Settings.colorHex(colors[i]);
+            if (colors[i] == current) {
+                selected = i;
+            }
+        }
+        labels[names.length] = "Custom hex...";
+        showChoice(title, labels, selected, new ChoiceListener() {
+            @Override
+            public void onChosen(int index) {
+                if (index < colors.length) {
+                    listener.onColor(colors[index]);
+                    return;
+                }
+                showTextInput(title, Settings.colorHex(current),
+                        "#RRGGBB", false, new TextListener() {
+                            @Override
+                            public void onText(String text) {
+                                Integer color = Settings.parseColorHex(text);
+                                if (color == null) {
+                                    toast("Use a colour like #FF0033.");
+                                    rebuild(lastFocusIndex);
+                                    showCustomThemeEditor();
+                                } else {
+                                    listener.onColor(color);
+                                }
+                            }
+                        });
+            }
+        });
+    }
+
+    /**
+     * Navigation order editor: tap a destination, move it up or
+     * down; the list reopens in the new order after every move.
+     */
+    private void showNavOrderEditor() {
+        final Activity activity = this;
+        final String[] order = Settings.navOrder(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(Ui.dialogBackground(this));
+        int pad = Ui.dp(this, 24);
+        box.setPadding(pad, pad, pad, pad);
+        box.addView(Ui.text(this, "Navigation order", 18, Ui.TEXT, true));
+        TextView note = Ui.text(this,
+                "Tap a destination to move it.", 13,
+                Ui.TEXT_SECONDARY, false);
+        LinearLayout.LayoutParams noteParams = wrap();
+        noteParams.setMargins(0, Ui.dp(this, 6), 0, Ui.dp(this, 12));
+        box.addView(note, noteParams);
+        final AlertDialog dialog =
+                new AlertDialog.Builder(this).setView(box).create();
+        Button firstButton = null;
+        for (int i = 0; i < order.length; i++) {
+            final int index = i;
+            Button button = Ui.button(this,
+                    (i + 1) + ". " + Settings.navLabel(order[i]));
+            button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            if (firstButton == null) {
+                firstButton = button;
+            }
+            button.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Ui.safeDismiss(dialog);
+                    showChoice(Settings.navLabel(order[index]),
+                            new String[]{"Move up", "Move down"}, 0,
+                            new ChoiceListener() {
+                                @Override
+                                public void onChosen(int choice) {
+                                    Settings.moveNavItem(activity, index,
+                                            choice == 0 ? -1 : 1);
+                                    rebuild(lastFocusIndex);
+                                    showNavOrderEditor();
+                                }
+                            });
+                }
+            });
+            box.addView(button, themeButtonParams(i == 0));
+        }
+        Button reset = Ui.button(this, "Reset to default order");
+        reset.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                Settings.resetNavOrder(activity);
+                rebuild(lastFocusIndex);
+                showNavOrderEditor();
+            }
+        });
+        box.addView(reset, themeButtonParams(false));
+        Button close = Ui.button(this, "Done");
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                rebuild(lastFocusIndex);
+            }
+        });
+        box.addView(close, themeButtonParams(false));
+        Ui.safeShow(SettingsActivity.this, dialog);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(Ui.color(Color.TRANSPARENT));
+        }
+        if (firstButton != null) {
+            firstButton.requestFocus();
         }
     }
 

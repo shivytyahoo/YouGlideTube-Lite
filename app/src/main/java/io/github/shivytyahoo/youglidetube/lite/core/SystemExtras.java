@@ -297,7 +297,7 @@ public final class SystemExtras {
                                              Progress progress)
             throws Exception {
         java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
-                new java.net.URL(release.apkUrl).openConnection();
+                new java.net.URL(release.apkUrl).openConnection(Settings.proxy());
         conn.setConnectTimeout(20000);
         conn.setReadTimeout(60000);
         conn.setInstanceFollowRedirects(true);
@@ -2111,7 +2111,7 @@ public final class SystemExtras {
     private static byte[] getBytes(String url, Map<String, String> headers)
             throws Exception {
         java.net.HttpURLConnection conn =
-                (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                (java.net.HttpURLConnection) new java.net.URL(url).openConnection(Settings.proxy());
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(30000);
         conn.setInstanceFollowRedirects(true);

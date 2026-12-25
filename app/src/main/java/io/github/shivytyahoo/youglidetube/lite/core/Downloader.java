@@ -22,6 +22,7 @@ import java.util.Locale;
 import java.util.ArrayDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import io.github.shivytyahoo.youglidetube.lite.core.Models.CaptionTrack;
 import io.github.shivytyahoo.youglidetube.lite.core.Models.PlayerResult;
 import io.github.shivytyahoo.youglidetube.lite.core.Models.StreamFormat;
 
@@ -58,6 +59,7 @@ public final class Downloader {
     private static volatile long lastEtaSeconds = -1;
     private static volatile HttpURLConnection activeConnection;
     private static PlayerResult refreshed;
+    private static long subtitleBytes;
 
     private static final class Job {
         Context app;
@@ -65,6 +67,11 @@ public final class Downloader {
         String title;
         StreamFormat video;
         StreamFormat audio;
+        /** Extra audio languages muxed into the same MP4 (#59). */
+        final List<StreamFormat> extraAudios = new ArrayList<StreamFormat>();
+        /** Subtitle track saved as .srt beside the file (#65). */
+        CaptionTrack subtitle;
+        boolean subtitleOnly;
     }
 
     private static final ArrayDeque<Job> queue = new ArrayDeque<Job>();
@@ -296,7 +303,73 @@ public final class Downloader {
     public static boolean start(Context context, String videoId,
                                 String rawTitle, StreamFormat video,
                                 StreamFormat audio) {
-        if (video == null && audio == null) {
+        return start(context, videoId, rawTitle, video, audio, null, null);
+    }
+
+    /**
+     * Multi-audio + subtitle download: {@code audios} are muxed as
+     * alternate tracks into the one MP4 (first = primary language),
+     * {@code subtitle} (may be null) is saved as a .srt beside it.
+     * With a progressive {@code video} the extra audios replace its
+     * built-in track in the mux, so callers should pass an adaptive
+     * video rung when several languages are chosen.
+     */
+    public static boolean startMulti(Context context, String videoId,
+                                     String rawTitle, StreamFormat video,
+                                     List<StreamFormat> audios,
+                                     CaptionTrack subtitle) {
+        if (audios == null || audios.isEmpty()) {
+            return start(context, videoId, rawTitle, video, null,
+                    null, subtitle);
+        }
+        if (video == null && audios.size() > 1) {
+            // No video track to alternate under: each language is
+            // its own audio file, queued in order.
+            boolean started = start(context, videoId, rawTitle, null,
+                    audios.get(0), null, subtitle);
+            for (int i = 1; i < audios.size(); i++) {
+                StreamFormat extra = audios.get(i);
+                String label = extra.audioLabel == null
+                        || extra.audioLabel.isEmpty()
+                        ? String.valueOf(extra.audioLanguage())
+                        : extra.audioLabel;
+                started = start(context, videoId,
+                        rawTitle + " [" + label + "]", null, extra,
+                        null, null) || started;
+            }
+            return started;
+        }
+        List<StreamFormat> extras = audios.size() > 1
+                ? new ArrayList<StreamFormat>(
+                        audios.subList(1, audios.size()))
+                : null;
+        return start(context, videoId, rawTitle, video, audios.get(0),
+                extras, subtitle);
+    }
+
+    /** Subtitle file only, as .srt in the download folder. */
+    public static boolean startSubtitle(Context context, String videoId,
+                                        String rawTitle,
+                                        CaptionTrack subtitle) {
+        if (subtitle == null || subtitle.baseUrl == null) {
+            lastStatus = "No subtitle track for this video.";
+            return false;
+        }
+        Job job = new Job();
+        job.app = context.getApplicationContext();
+        job.videoId = videoId;
+        job.title = rawTitle;
+        job.subtitle = subtitle;
+        job.subtitleOnly = true;
+        return enqueue(job);
+    }
+
+    private static boolean start(Context context, String videoId,
+                                 String rawTitle, StreamFormat video,
+                                 StreamFormat audio,
+                                 List<StreamFormat> extraAudios,
+                                 CaptionTrack subtitle) {
+        if (video == null && audio == null && subtitle == null) {
             lastStatus = "No downloadable stream for this video.";
             return false;
         }
@@ -305,7 +378,23 @@ public final class Downloader {
         job.videoId = videoId;
         job.title = rawTitle;
         job.video = video;
-        job.audio = video != null && video.hasAudio ? null : audio;
+        // A progressive file already carries sound; extra languages
+        // still mux in, so only drop the primary when nothing extra.
+        job.audio = video != null && video.hasAudio
+                && (extraAudios == null || extraAudios.isEmpty())
+                ? null : audio;
+        if (extraAudios != null) {
+            for (StreamFormat extra : extraAudios) {
+                if (extra != null && extra != job.audio) {
+                    job.extraAudios.add(extra);
+                }
+            }
+        }
+        job.subtitle = subtitle;
+        return enqueue(job);
+    }
+
+    private static boolean enqueue(Job job) {
         boolean spawn;
         synchronized (Downloader.class) {
             if (queue.size() >= MAX_QUEUE) {
@@ -373,7 +462,7 @@ public final class Downloader {
                 if (cancelled) {
                     throw new IOException("Cancelled");
                 }
-                runJob(job.app, job.videoId, job.title, job.video, job.audio);
+                runJob(job);
             } catch (Exception e) {
                 String message = e.getMessage() == null ? "Download failed"
                         : e.getMessage();
@@ -387,12 +476,34 @@ public final class Downloader {
         }
     }
 
-    private static void runJob(Context app, String videoId, String rawTitle,
-                               StreamFormat video, StreamFormat audio) throws Exception {
-        String title = sanitizeTitle(rawTitle);
+    private static void runJob(Job job) throws Exception {
+        Context app = job.app;
+        String videoId = job.videoId;
+        StreamFormat video = job.video;
+        StreamFormat audio = job.audio;
+        String title = sanitizeTitle(job.title);
+        if (job.subtitleOnly) {
+            progress(10, "Downloading subtitles...");
+            Published sub = publishSubtitle(app, title, job.subtitle);
+            try {
+                DownloadsStore.registerCompleted(app, videoId, title,
+                        sub.name, "application/x-subrip",
+                        subtitleBytes, 0, subtitleLabel(job.subtitle),
+                        DownloadsStore.KIND_SUBTITLE, sub.uri);
+            } catch (Exception ignored) {
+            }
+            done(true, "Done. Saved to " + sub.label);
+            return;
+        }
         File jobsRoot = new File(app.getFilesDir(), "jobs");
+        StringBuilder keyExtra = new StringBuilder();
+        for (StreamFormat extra : job.extraAudios) {
+            keyExtra.append('-').append(extra.itag).append('_')
+                    .append(extra.audioLanguage() == null ? ""
+                            : extra.audioLanguage());
+        }
         String jobKey = videoId + "-" + (video == null ? 0 : video.itag)
-                + "-" + (audio == null ? 0 : audio.itag);
+                + "-" + (audio == null ? 0 : audio.itag) + keyExtra;
         File jobDir = new File(jobsRoot, jobKey);
         //noinspection ResultOfMethodCallIgnored
         jobDir.mkdirs();
@@ -400,7 +511,7 @@ public final class Downloader {
         File finalFile;
         String extension;
         String mime;
-        if (video != null && video.hasAudio) {
+        if (video != null && video.hasAudio && job.extraAudios.isEmpty()) {
             // Progressive single file: already has sound, publish as-is.
             File videoFile = new File(jobDir, "video.part");
             downloadTrack(video, videoId, videoFile, "Downloading video", 0, 100);
@@ -417,7 +528,7 @@ public final class Downloader {
             extension = audio.codec != null && audio.codec.startsWith("mp4a")
                     ? "m4a" : "webm";
             mime = "m4a".equals(extension) ? "audio/mp4" : "audio/webm";
-        } else if (audio == null) {
+        } else if (audio == null && job.extraAudios.isEmpty()) {
             File videoFile = new File(jobDir, "video.part");
             downloadTrack(video, videoId, videoFile, "Downloading video", 0, 100);
             finalFile = videoFile;
@@ -429,8 +540,36 @@ public final class Downloader {
             File mp4 = new File(jobDir, "video.mp4");
             File mergedMarker = new File(jobDir, "merged.ok");
             if (!mergedFileReady(mp4, mergedMarker)) {
-                downloadTrack(video, videoId, videoFile, "Downloading video", 0, 88);
-                downloadTrack(audio, videoId, audioFile, "Downloading audio", 88, 94);
+                boolean multi = !job.extraAudios.isEmpty();
+                downloadTrack(video, videoId, videoFile, "Downloading video",
+                        0, multi ? 70 : 88);
+                downloadTrack(audio, videoId, audioFile,
+                        "Downloading audio"
+                                + (audio.audioLabel == null ? ""
+                                        : " (" + audio.audioLabel + ")"),
+                        multi ? 70 : 88, multi ? 78 : 94);
+                List<File> audioFiles = new ArrayList<File>();
+                List<String> languages = new ArrayList<String>();
+                List<String> labels = new ArrayList<String>();
+                audioFiles.add(audioFile);
+                languages.add(audio.audioLanguage());
+                labels.add(audio.audioLabel);
+                for (int i = 0; i < job.extraAudios.size(); i++) {
+                    StreamFormat extra = job.extraAudios.get(i);
+                    File extraFile = new File(jobDir,
+                            "audio" + (i + 2) + ".part");
+                    int from = 78 + i * 14 / job.extraAudios.size();
+                    int to = 78 + (i + 1) * 14 / job.extraAudios.size();
+                    downloadTrack(extra, videoId, extraFile,
+                            "Downloading audio"
+                                    + (extra.audioLabel == null ? ""
+                                            : " (" + extra.audioLabel
+                                                    + ")"),
+                            from, Math.max(from + 1, to));
+                    audioFiles.add(extraFile);
+                    languages.add(extra.audioLanguage());
+                    labels.add(extra.audioLabel);
+                }
                 progress(94, "Merging video and audio... 0%");
                 Thread mergeProgress = new Thread(new Runnable() {
                     @Override
@@ -450,7 +589,8 @@ public final class Downloader {
                 mergeProgress.start();
                 boolean merged;
                 try {
-                    merged = Mp4Muxer.mux(videoFile, audioFile, mp4,
+                    merged = Mp4Muxer.mux(videoFile, audioFiles,
+                            languages, labels, mp4,
                             new Mp4Muxer.CancelCheck() {
                                 @Override
                                 public boolean isCancelled() {
@@ -483,18 +623,35 @@ public final class Downloader {
         progress(99, "Saving...");
         Published published = publish(app, finalFile,
                 title + "." + extension, mime);
+        String subtitleNote = "";
+        if (job.subtitle != null) {
+            try {
+                Published sub = publishSubtitle(app, title, job.subtitle);
+                DownloadsStore.registerCompleted(app, videoId, title,
+                        sub.name, "application/x-subrip", subtitleBytes,
+                        0, subtitleLabel(job.subtitle),
+                        DownloadsStore.KIND_SUBTITLE, sub.uri);
+                subtitleNote = " Subtitles saved as " + sub.name + ".";
+            } catch (Exception e) {
+                // The video is saved; a subtitle failure must not
+                // turn the whole download into a failure.
+                subtitleNote = " Subtitles could not be saved ("
+                        + e.getMessage() + ").";
+                Diagnostics.log("Subtitle save failed: " + e.getMessage());
+            }
+        }
         try {
             DownloadsStore.registerCompleted(app, videoId, title,
                     published.name, mime, finalFile.length(),
                     video == null ? 0 : video.height,
-                    audio == null ? null : audio.audioLabel,
+                    audioLabelList(job),
                     video == null ? DownloadsStore.KIND_AUDIO
                             : DownloadsStore.KIND_VIDEO, published.uri);
         } catch (Exception ignored) {
         }
         // Publish confirmed and registered: now the parts can go.
         deleteRecursively(jobDir);
-        done(true, "Done. Saved to " + published.label);
+        done(true, "Done. Saved to " + published.label + subtitleNote);
     }
 
     private static boolean mergedFileReady(File mp4, File marker) {
@@ -573,9 +730,22 @@ public final class Downloader {
                 }
                 StreamFormat fresh = null;
                 for (StreamFormat f : refreshed.adaptive) {
-                    if (f.itag == format.itag) {
+                    // Multi-audio rungs share an itag across languages;
+                    // refreshing to another language would mux the
+                    // wrong track under this one's label.
+                    if (f.itag == format.itag
+                            && java.util.Objects.equals(
+                                    f.audioTrackId, format.audioTrackId)) {
                         fresh = f;
                         break;
+                    }
+                }
+                if (fresh == null) {
+                    for (StreamFormat f : refreshed.adaptive) {
+                        if (f.itag == format.itag && !format.hasAudio) {
+                            fresh = f;
+                            break;
+                        }
                     }
                 }
                 if (fresh == null) {
@@ -641,7 +811,7 @@ public final class Downloader {
                         ? Math.min(done + chunkSize - 1, total - 1)
                         : done + chunkSize - 1;
                 HttpURLConnection conn = (HttpURLConnection)
-                        new URL(format.url).openConnection();
+                        new URL(format.url).openConnection(Settings.proxy());
                 activeConnection = conn;
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(60000);
@@ -896,6 +1066,117 @@ public final class Downloader {
     }
 
     // --------------------------------------------------------------- publish
+
+
+    private static String audioLabelList(Job job) {
+        StringBuilder sb = new StringBuilder();
+        if (job.audio != null && job.audio.audioLabel != null) {
+            sb.append(job.audio.audioLabel);
+        }
+        for (StreamFormat extra : job.extraAudios) {
+            if (extra.audioLabel != null && !extra.audioLabel.isEmpty()) {
+                if (sb.length() > 0) {
+                    sb.append(" + ");
+                }
+                sb.append(extra.audioLabel);
+            }
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
+    private static String subtitleLabel(CaptionTrack track) {
+        if (track == null) {
+            return "";
+        }
+        String name = track.name == null ? "" : track.name;
+        String code = track.languageCode == null ? "" : track.languageCode;
+        return name.isEmpty() ? code : name;
+    }
+
+    /**
+     * Fetches one timedtext track and publishes it as SubRip beside
+     * the video: "<title>.<lang>.srt" in the same folder, so players
+     * that auto-load sidecar subtitles find it.
+     */
+    private static Published publishSubtitle(Context app, String title,
+                                             CaptionTrack track)
+            throws Exception {
+        String url = track.baseUrl;
+        if (url == null || url.isEmpty()) {
+            throw new IOException("no subtitle URL");
+        }
+        if (!url.contains("fmt=")) {
+            url += "&fmt=json3";
+        }
+        String body = new String(Http.getBytes(url,
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        + "Chrome/131.0.0.0 Safari/537.36"),
+                java.nio.charset.StandardCharsets.UTF_8);
+        org.json.JSONArray events =
+                new org.json.JSONObject(body).optJSONArray("events");
+        List<Models.Cue> cues = new ArrayList<Models.Cue>();
+        if (events != null) {
+            for (int i = 0; i < events.length(); i++) {
+                org.json.JSONObject event = events.optJSONObject(i);
+                org.json.JSONArray segs = event == null ? null
+                        : event.optJSONArray("segs");
+                if (segs == null) {
+                    continue;
+                }
+                StringBuilder text = new StringBuilder();
+                for (int j = 0; j < segs.length(); j++) {
+                    org.json.JSONObject seg = segs.optJSONObject(j);
+                    if (seg != null) {
+                        text.append(seg.optString("utf8"));
+                    }
+                }
+                String line = text.toString().trim();
+                if (line.isEmpty()) {
+                    continue;
+                }
+                Models.Cue cue = new Models.Cue();
+                cue.startMs = event.optLong("tStartMs");
+                long dur = event.optLong("dDurMs");
+                cue.endMs = cue.startMs + (dur > 0 ? dur : 3000);
+                cue.text = line;
+                cues.add(cue);
+            }
+        }
+        String srt = DiscoveryApi.srtFromCues(cues);
+        if (srt.trim().isEmpty()) {
+            throw new IOException("no subtitle lines returned");
+        }
+        File temp = new File(app.getCacheDir(),
+                "subtitle-" + System.currentTimeMillis() + ".srt");
+        java.io.FileOutputStream out = new java.io.FileOutputStream(temp);
+        try {
+            byte[] bytes = srt.getBytes(
+                    java.nio.charset.StandardCharsets.UTF_8);
+            out.write(bytes);
+            subtitleBytes = bytes.length;
+        } finally {
+            out.close();
+        }
+        try {
+            String lang = track.languageCode == null
+                    || track.languageCode.isEmpty()
+                    ? "sub" : track.languageCode.replaceAll(
+                            "[^A-Za-z0-9-]", "");
+            try {
+                return publish(app, temp, title + "." + lang + ".srt",
+                        "application/x-subrip");
+            } catch (IOException e) {
+                // Some MediaStore providers refuse the subrip mime;
+                // the file content is what players read.
+                return publish(app, temp, title + "." + lang + ".srt",
+                        "text/plain");
+            }
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            temp.delete();
+        }
+    }
 
     /** A confirmed publish: real URI + real (possibly renamed) name. */
     static final class Published {

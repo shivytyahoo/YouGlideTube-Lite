@@ -56,17 +56,17 @@ import io.github.shivytyahoo.youglidetube.lite.core.Models.StreamFormat;
  * MP4 video + AAC audio; anything else fails with that reason instead of
  * silently downloading the full file.
  *
- * Multi-audio: Mp4Muxer writes exactly one video + one audio track, so
- * a true two-audio MP4 needs the muxer extended (spec in
- * HOOKS-downloads.md). Best effort here is a job plan: the primary
- * language muxed into the MP4, each extra language as its own audio
- * file beside it, all registered under the same video id.
+ * Multi-audio: Mp4Muxer writes one video + N alternate audio tracks
+ * into a single MP4; Downloader.startMulti is the one-file path.
+ * planMultiAudio remains for callers that still want the old
+ * one-job-per-language split.
  */
 public final class DownloadsStore {
 
     public static final String KIND_VIDEO = "video";
     public static final String KIND_AUDIO = "audio";
     public static final String KIND_CLIP = "clip";
+    public static final String KIND_SUBTITLE = "subtitle";
 
     private static final String PREFS = "lite_downloads";
     private static final String KEY_ENTRIES = "entries";
@@ -102,10 +102,17 @@ public final class DownloadsStore {
             return KIND_AUDIO.equals(kind) || mime.startsWith("audio/");
         }
 
+        public boolean isSubtitle() {
+            return KIND_SUBTITLE.equals(kind)
+                    || fileName.toLowerCase(Locale.US).endsWith(".srt");
+        }
+
         public String metaLine() {
             StringBuilder sb = new StringBuilder();
             if (height > 0) {
                 sb.append(height).append("p");
+            } else if (isSubtitle()) {
+                sb.append("Subtitles");
             } else if (KIND_CLIP.equals(kind)) {
                 sb.append("Clip");
             } else if (isAudio()) {
@@ -595,11 +602,10 @@ public final class DownloadsStore {
     }
 
     /**
-     * Best-effort multi-audio until the muxer writes two audio tracks:
-     * job 1 is the MP4 with the primary (first) language muxed in, each
-     * extra language is an audio-only job named "Title [Language]".
-     * Run jobs one at a time through Downloader.start (it is single-job)
-     * and register each completion under the same video id.
+     * Legacy split plan: job 1 is the MP4 with the primary (first)
+     * language muxed in, each extra language an audio-only job named
+     * "Title [Language]". Prefer Downloader.startMulti, which muxes
+     * every language into the one MP4 as alternate tracks.
      */
     public static List<Job> planMultiAudio(String title, StreamFormat video,
                                            List<StreamFormat> audios) {
@@ -1366,7 +1372,7 @@ public final class DownloadsStore {
                                                long start, long end)
             throws IOException {
         HttpURLConnection conn = (HttpURLConnection)
-                new URL(format.url).openConnection();
+                new URL(format.url).openConnection(Settings.proxy());
         conn.setConnectTimeout(20000);
         conn.setReadTimeout(60000);
         conn.setInstanceFollowRedirects(true);
@@ -1409,7 +1415,8 @@ public final class DownloadsStore {
             return true;
         }
         String lower = name.toLowerCase(Locale.US);
-        return lower.endsWith(".mp4") || lower.endsWith(".m4a")
+        return lower.endsWith(".srt")
+                || lower.endsWith(".mp4") || lower.endsWith(".m4a")
                 || lower.endsWith(".webm") || lower.endsWith(".mkv")
                 || lower.endsWith(".mp3") || lower.endsWith(".opus")
                 || lower.endsWith(".mov");
@@ -1417,6 +1424,9 @@ public final class DownloadsStore {
 
     private static String mimeForName(String name) {
         String lower = name.toLowerCase(Locale.US);
+        if (lower.endsWith(".srt")) {
+            return "application/x-subrip";
+        }
         if (lower.endsWith(".m4a")) {
             return "audio/mp4";
         }

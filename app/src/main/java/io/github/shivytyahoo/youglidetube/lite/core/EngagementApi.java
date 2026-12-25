@@ -89,7 +89,7 @@ public final class EngagementApi {
             deliverError(cb, "This video cannot be rated.");
             return;
         }
-        run(context, what, cb, new BodyBuilder() {
+        run(context, what, cb, "video:" + videoId, new BodyBuilder() {
             @Override
             public JSONObject build(JSONObject contextBody) throws Exception {
                 JSONObject target = new JSONObject();
@@ -108,7 +108,7 @@ public final class EngagementApi {
             deliverError(cb, "This channel cannot be subscribed to.");
             return;
         }
-        run(context, what, cb, new BodyBuilder() {
+        run(context, what, cb, "channel:" + channelId, new BodyBuilder() {
             @Override
             public JSONObject build(JSONObject contextBody) throws Exception {
                 JSONArray ids = new JSONArray();
@@ -125,11 +125,23 @@ public final class EngagementApi {
 
     private static void run(final Context context, final String what,
                             final InnerTube.Callback<Boolean> cb,
+                            final String guardKey,
                             final BodyBuilder builder, final String path) {
         Settings.captureContext(context);
         final Auth auth = Auth.get(context);
         if (!auth.signedIn()) {
             deliverError(cb, "Sign in to " + what + ".");
+            return;
+        }
+        // Double-tap guard: one rating/subscribe write per target in
+        // flight. A second tap while the first travels is dropped
+        // (reported as accepted so the optimistic UI the caller
+        // already painted is not reverted by a phantom failure).
+        if (!EngagementGuards.tryAcquire("engagement:" + guardKey)) {
+            Diagnostics.log("Engagement " + path
+                    + " dropped: write already in flight for "
+                    + guardKey);
+            deliver(cb, Boolean.TRUE);
             return;
         }
         final boolean oauth = auth.oauthSession();
@@ -140,18 +152,34 @@ public final class EngagementApi {
                     try {
                         postOnce(auth, oauth, false, path, builder, what);
                     } catch (IOException e) {
-                        // A 400 means the write was not applied, so one
-                        // retry on the main site as WEB is safe. This
-                        // covers cookie sessions where the music host
-                        // refuses a shape the main site accepts (guest
-                        // subscribe answers 400 there, 200 no-op on www).
-                        if (oauth || e.getMessage() == null
-                                || !e.getMessage().startsWith("HTTP 400")) {
+                        String message = e.getMessage() == null
+                                ? "" : e.getMessage();
+                        if (!oauth && message.startsWith("HTTP 400")) {
+                            // A 400 means the write was not applied,
+                            // so one retry on the main site as WEB is
+                            // safe (music host refuses a shape the
+                            // main site accepts).
+                            Diagnostics.log("Engagement " + path
+                                    + " HTTP 400 on music host, "
+                                    + "retrying on www");
+                            postOnce(auth, false, true, path, builder,
+                                    what);
+                        } else if (message.startsWith("HTTP 401")
+                                || message.startsWith("HTTP 403")) {
+                            // Stale visitor identity is the usual
+                            // cause of a sudden 401/403 on a write
+                            // that worked before: forget it and
+                            // retry once; the refusal means nothing
+                            // was applied.
+                            Diagnostics.log("Engagement " + path + " "
+                                    + message + ", refreshing visitor "
+                                    + "and retrying once");
+                            resetVisitor();
+                            postOnce(auth, oauth, false, path, builder,
+                                    what);
+                        } else {
                             throw e;
                         }
-                        Diagnostics.log("Engagement " + path
-                                + " HTTP 400 on music host, retrying on www");
-                        postOnce(auth, false, true, path, builder, what);
                     }
                     Diagnostics.log("Engagement " + path + " accepted ("
                             + (oauth ? "TV OAuth" : "cookie") + ")");
@@ -160,6 +188,8 @@ public final class EngagementApi {
                     Diagnostics.log("Engagement " + path + " failed: "
                             + e.getMessage());
                     deliverError(cb, friendly(e, what));
+                } finally {
+                    EngagementGuards.release("engagement:" + guardKey);
                 }
             }
         });

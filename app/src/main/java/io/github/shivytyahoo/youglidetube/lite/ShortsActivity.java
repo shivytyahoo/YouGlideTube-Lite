@@ -63,6 +63,7 @@ import io.github.shivytyahoo.youglidetube.lite.core.Auth;
 import io.github.shivytyahoo.youglidetube.lite.core.DashBuilder;
 import io.github.shivytyahoo.youglidetube.lite.core.Diagnostics;
 import io.github.shivytyahoo.youglidetube.lite.core.EngagementApi;
+import io.github.shivytyahoo.youglidetube.lite.core.EngagementGuards;
 import io.github.shivytyahoo.youglidetube.lite.core.InnerTube;
 import io.github.shivytyahoo.youglidetube.lite.core.AccountExtras;
 import io.github.shivytyahoo.youglidetube.lite.core.Models.CommentItem;
@@ -696,6 +697,12 @@ public final class ShortsActivity extends Activity {
             seen.add(item.item.id);
         }
         for (ShortsApi.Short item : page.shorts) {
+            if (io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi
+                    .aiFilterEnabled(this)
+                    && io.github.shivytyahoo.youglidetube.lite.core
+                            .DiscoveryApi.isAiLabelled(item.item)) {
+                continue;
+            }
             if (seen.add(item.item.id)) {
                 items.add(item);
             }
@@ -2498,7 +2505,7 @@ public final class ShortsActivity extends Activity {
         chips.setOrientation(LinearLayout.HORIZONTAL);
         // "Oldest loaded" is the honest label: there is no server
         // oldest order, only the loaded pages reversed.
-        String[] labels = {"Top", "Newest", "Oldest loaded", "Timed"};
+        String[] labels = {"Top", "Newest", "Oldest", "Timed"};
         for (int i = 0; i < labels.length; i++) {
             final int chipIndex = i;
             Button chip = Ui.button(this, labels[i]);
@@ -2515,21 +2522,20 @@ public final class ShortsActivity extends Activity {
                         }
                         commentSortBeforeLoad = commentSort;
                         commentSort = chipIndex;
-                        if (chipIndex < commentSortTokens.size()
-                                && !commentSortTokens.get(chipIndex)
+                        // Oldest reads the chronological (Newest,
+                        // slot 1) continuation and reverses whole
+                        // threads; reversing Top was not oldest.
+                        int tokenIndex = chipIndex == 2 ? 1 : chipIndex;
+                        if (tokenIndex < commentSortTokens.size()
+                                && !commentSortTokens.get(tokenIndex)
                                         .isEmpty()) {
                             sortReplacePending = true;
                             commentsLoaded = false;
                             loadShortsComments(
-                                    commentSortTokens.get(chipIndex));
+                                    commentSortTokens.get(tokenIndex));
                         } else {
                             commentsAdapter.applyFilter(commentSort,
                                     commentsTimedOnly);
-                            if (chipIndex == 2) {
-                                commentsStatus.setText(
-                                        "Oldest among the comments "
-                                                + "loaded so far.");
-                            }
                         }
                     }
                     refreshShortsSortChips();
@@ -2856,7 +2862,24 @@ public final class ShortsActivity extends Activity {
                 }
             }
             if (sort == 2) {
-                java.util.Collections.reverse(groups);
+                List<CommentItem> parents =
+                        new ArrayList<CommentItem>();
+                for (List<CommentItem> g : groups) {
+                    parents.add(g.get(0));
+                }
+                List<CommentItem> ordered =
+                        EngagementGuards.oldestOrder(parents);
+                List<List<CommentItem>> reordered =
+                        new ArrayList<List<CommentItem>>();
+                for (CommentItem parent : ordered) {
+                    for (List<CommentItem> g : groups) {
+                        if (g.get(0) == parent) {
+                            reordered.add(g);
+                            break;
+                        }
+                    }
+                }
+                groups = reordered;
             }
             items.clear();
             for (List<CommentItem> g : groups) {
@@ -3169,66 +3192,9 @@ public final class ShortsActivity extends Activity {
             .CommentWrite matchWrite(
             io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
                     .CommentSession session, CommentItem item) {
-        if (session == null) {
-            return null;
-        }
-        if (!item.commentId.isEmpty()) {
-            for (io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
-                    .CommentWrite write : session.writes) {
-                if (item.commentId.equals(write.commentId)) {
-                    return write;
-                }
-            }
-        }
-        String prefix = normCommentText(item.text);
-        if (prefix.length() > 48) {
-            prefix = prefix.substring(0, 48);
-        }
-        io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
-                .CommentWrite fallback = null;
-        for (io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
-                .CommentWrite write : session.writes) {
-            String writeText = normCommentText(write.textPrefix);
-            boolean textMatches = !prefix.isEmpty()
-                    && !writeText.isEmpty()
-                    && (writeText.equals(prefix)
-                    || prefix.startsWith(writeText)
-                    || writeText.startsWith(prefix));
-            boolean authorMatches = normCommentAuthor(write.author)
-                    .equals(normCommentAuthor(item.author));
-            // Own rows: a write carrying edit/delete tokens for the
-            // same text is ours even if the handle format differs
-            // (@handle vs display name).
-            boolean ownWrite = !write.deleteEndpointJson.isEmpty()
-                    || !write.updateCommentParams.isEmpty()
-                    || !write.updateReplyParams.isEmpty();
-            if (textMatches && (authorMatches
-                    || (item.isOwn && ownWrite))) {
-                if (ownWrite || !item.isOwn) {
-                    return write;
-                }
-                if (fallback == null) {
-                    fallback = write;
-                }
-            }
-        }
-        return fallback;
+        return AccountExtras.matchWrite(session, item);
     }
 
-    private static String normCommentAuthor(String author) {
-        if (author == null) {
-            return "";
-        }
-        String value = author.trim().toLowerCase(java.util.Locale.US);
-        return value.startsWith("@") ? value.substring(1) : value;
-    }
-
-    private static String normCommentText(String text) {
-        return text == null ? ""
-                : text.trim().replaceAll("\\s+", " ");
-    }
-
-    /** Bind real id + tokens onto a row matched from a session. */
     private void bindCommentWrite(CommentItem item,
             io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
                     .CommentWrite write) {
@@ -3275,6 +3241,12 @@ public final class ShortsActivity extends Activity {
      */
     private void withCommentWrite(final CommentItem item,
                                   final WriteAction action) {
+        withCommentWrite(item, action, null);
+    }
+
+    private void withCommentWrite(final CommentItem item,
+                                  final WriteAction action,
+                                  final Runnable onFail) {
         // Tokens ride on the row itself (engagement surface payload,
         // parsed with the list) - no session matching needed.
         if (!item.likeEndpointJson.isEmpty()
@@ -3347,6 +3319,12 @@ public final class ShortsActivity extends Activity {
 
                                 @Override
                                 public void onError(String message) {
+                                    if (onFail != null) {
+                                        onFail.run();
+                                    }
+                                    if (onFail != null) {
+                                        onFail.run();
+                                    }
                                     showCommentError(message);
                                 }
                             });
@@ -3431,9 +3409,90 @@ public final class ShortsActivity extends Activity {
     }
 
     /** Like/dislike a comment or reply, counter moves on tap. */
+    private interface TokenPicker {
+        String pick(AccountExtras.CommentWrite write);
+    }
+
+    /** Fresh-token refresher for one row; see WatchActivity. */
+    private AccountExtras.TokenRefresher commentTokenRefresher(
+            final CommentItem item, final TokenPicker picker) {
+        return new AccountExtras.TokenRefresher() {
+            @Override
+            public void refresh(final InnerTube.Callback<String> cb) {
+                InnerTube.Callback<AccountExtras.CommentSession> done =
+                        new InnerTube.Callback<
+                                AccountExtras.CommentSession>() {
+                            @Override
+                            public void onResult(
+                                    AccountExtras.CommentSession s) {
+                                if (item.isReply
+                                        && item.repliesToken != null
+                                        && !item.repliesToken.isEmpty()) {
+                                    replyWriteSessions.put(
+                                            item.repliesToken, s);
+                                } else {
+                                    commentWriteSession = s;
+                                }
+                                AccountExtras.CommentWrite matched =
+                                        matchWrite(s, item);
+                                bindCommentWrite(item, matched);
+                                String token = matched == null ? ""
+                                        : picker.pick(matched);
+                                if (token == null || token.isEmpty()) {
+                                    cb.onError("No fresh token for "
+                                            + "this comment.");
+                                } else {
+                                    cb.onResult(token);
+                                }
+                            }
+
+                            @Override
+                            public void onError(String message) {
+                                cb.onError(message);
+                            }
+                        };
+                if (item.isReply && item.repliesToken != null
+                        && !item.repliesToken.isEmpty()) {
+                    AccountExtras.fetchRepliesSession(
+                            ShortsActivity.this, item.repliesToken,
+                            done);
+                } else {
+                    AccountExtras.fetchCommentSession(
+                            ShortsActivity.this, commentsForId, done);
+                }
+            }
+        };
+    }
+
+    private static String voteEndpoint(AccountExtras.CommentWrite w,
+            int before, int after) {
+        if (w == null) {
+            return "";
+        }
+        if (after == 1) {
+            return w.likeEndpointJson;
+        }
+        if (after == -1) {
+            return w.dislikeEndpointJson;
+        }
+        if (before == 1) {
+            return w.unlikeEndpointJson.isEmpty()
+                    ? w.likeEndpointJson : w.unlikeEndpointJson;
+        }
+        if (before == -1) {
+            return w.undislikeEndpointJson.isEmpty()
+                    ? w.dislikeEndpointJson : w.undislikeEndpointJson;
+        }
+        return "";
+    }
+
     private void voteComment(final CommentItem item, final int direction) {
         if (!requireCommentSignIn(direction > 0
                 ? "like comments" : "dislike comments")) {
+            return;
+        }
+        final String guardKey = EngagementGuards.voteKey("shorts", item);
+        if (!EngagementGuards.tryAcquire(guardKey)) {
             return;
         }
         final int before = item.voteState;
@@ -3445,22 +3504,7 @@ public final class ShortsActivity extends Activity {
             @Override
             public void onWrite(io.github.shivytyahoo.youglidetube.lite
                                         .core.AccountExtras.CommentWrite w) {
-                String endpoint = "";
-                if (w != null) {
-                    if (after == 1) {
-                        endpoint = w.likeEndpointJson;
-                    } else if (after == -1) {
-                        endpoint = w.dislikeEndpointJson;
-                    } else if (before == 1) {
-                        endpoint = w.unlikeEndpointJson.isEmpty()
-                                ? w.likeEndpointJson
-                                : w.unlikeEndpointJson;
-                    } else if (before == -1) {
-                        endpoint = w.undislikeEndpointJson.isEmpty()
-                                ? w.dislikeEndpointJson
-                                : w.undislikeEndpointJson;
-                    }
-                }
+                String endpoint = voteEndpoint(w, before, after);
                 io.github.shivytyahoo.youglidetube.lite.core.Diagnostics
                         .log("Comment vote tap direction=" + direction
                                 + " before=" + before + " after=" + after
@@ -3469,6 +3513,7 @@ public final class ShortsActivity extends Activity {
                                         ? "missing" : "present")
                                 + " id=" + item.commentId);
                 if (endpoint == null || endpoint.isEmpty()) {
+                    EngagementGuards.release(guardKey);
                     revertVote(item, before);
                     showCommentError("Could not "
                             + (direction > 0 ? "like" : "dislike")
@@ -3476,10 +3521,23 @@ public final class ShortsActivity extends Activity {
                     return;
                 }
                 io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
-                        .performCommentAction(ShortsActivity.this, endpoint,
+                        .performCommentActionWithRefresh(
+                                ShortsActivity.this, endpoint,
+                                commentTokenRefresher(item,
+                                        new TokenPicker() {
+                                            @Override
+                                            public String pick(
+                                                    AccountExtras
+                                                            .CommentWrite w) {
+                                                return voteEndpoint(w,
+                                                        before, after);
+                                            }
+                                        }),
                                 new InnerTube.Callback<Boolean>() {
                                     @Override
                                     public void onResult(Boolean r) {
+                                        EngagementGuards.release(
+                                                guardKey);
                                         io.github.shivytyahoo
                                                 .youglidetube.lite.core
                                                 .Diagnostics.log(
@@ -3491,10 +3549,18 @@ public final class ShortsActivity extends Activity {
 
                                     @Override
                                     public void onError(String message) {
+                                        EngagementGuards.release(
+                                                guardKey);
                                         revertVote(item, before);
                                         showCommentError(message);
                                     }
                                 });
+            }
+        }, new Runnable() {
+            @Override
+            public void run() {
+                EngagementGuards.release(guardKey);
+                revertVote(item, before);
             }
         });
     }
@@ -3617,9 +3683,17 @@ public final class ShortsActivity extends Activity {
                                     return;
                                 }
                                 io.github.shivytyahoo.youglidetube.lite
-                                        .core.AccountExtras.replyComment(
+                                        .core.AccountExtras.replyCommentWithRefresh(
                                         ShortsActivity.this,
                                         w.createReplyParams, text,
+                                        commentTokenRefresher(item,
+                                                new TokenPicker() {
+                                                    @Override
+                                                    public String pick(
+                                                            AccountExtras.CommentWrite w) {
+                                                        return w.createReplyParams;
+                                                    }
+                                                }),
                                         new InnerTube.Callback<Boolean>() {
                                             @Override
                                             public void onResult(Boolean r) {
@@ -3698,16 +3772,34 @@ public final class ShortsActivity extends Activity {
                                         && !w.updateReplyParams.isEmpty()) {
                                     io.github.shivytyahoo.youglidetube
                                             .lite.core.AccountExtras
-                                            .editReply(ShortsActivity.this,
+                                            .editReplyWithRefresh(ShortsActivity.this,
                                                     w.updateReplyParams,
-                                                    text, done);
+                                                    text,
+                                                    commentTokenRefresher(item,
+                                                            new TokenPicker() {
+                                                                @Override
+                                                                public String pick(
+                                                                        AccountExtras.CommentWrite w) {
+                                                                    return w.updateReplyParams;
+                                                                }
+                                                            }),
+                                                    done);
                                 } else if (w != null
                                         && !w.updateCommentParams.isEmpty()) {
                                     io.github.shivytyahoo.youglidetube
                                             .lite.core.AccountExtras
-                                            .editComment(ShortsActivity.this,
+                                            .editCommentWithRefresh(ShortsActivity.this,
                                                     w.updateCommentParams,
-                                                    text, done);
+                                                    text,
+                                                    commentTokenRefresher(item,
+                                                            new TokenPicker() {
+                                                                @Override
+                                                                public String pick(
+                                                                        AccountExtras.CommentWrite w) {
+                                                                    return w.updateCommentParams;
+                                                                }
+                                                            }),
+                                                    done);
                                 } else {
                                     showCommentError(item.isOwn
                                             ? "Your comment is still "
@@ -3771,8 +3863,16 @@ public final class ShortsActivity extends Activity {
                             return;
                         }
                         io.github.shivytyahoo.youglidetube.lite.core
-                                .AccountExtras.performCommentAction(
+                                .AccountExtras.performCommentActionWithRefresh(
                                 ShortsActivity.this, w.deleteEndpointJson,
+                                commentTokenRefresher(item,
+                                        new TokenPicker() {
+                                            @Override
+                                            public String pick(
+                                                    AccountExtras.CommentWrite w) {
+                                                return w.deleteEndpointJson;
+                                            }
+                                        }),
                                 new InnerTube.Callback<Boolean>() {
                                     @Override
                                     public void onResult(Boolean r) {
@@ -4534,7 +4634,7 @@ public final class ShortsActivity extends Activity {
                 new android.app.AlertDialog.Builder(this).setView(box)
                         .create();
         View selected = null;
-        for (final float speed : Settings.SPEEDS) {
+        for (final float speed : Settings.speedPresets(this)) {
             boolean current = speed == playbackSpeed;
             Button button = Ui.button(this,
                     Settings.speedLabel(speed)

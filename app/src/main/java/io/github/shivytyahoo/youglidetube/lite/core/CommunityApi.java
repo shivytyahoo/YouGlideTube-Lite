@@ -71,7 +71,7 @@ public final class CommunityApi {
     private static final String USER_AGENT = "YouGlideTubeLite/0.1 (Android)";
 
     /** Every category the main app fetches; chapter/highlight are not ranges. */
-    private static final String[] CATEGORIES = {
+    public static final String[] CATEGORIES = {
             "sponsor", "intro", "outro", "selfpromo", "interaction",
             "music_offtopic", "filler", "preview", "exclusive_access",
     };
@@ -428,8 +428,15 @@ public final class CommunityApi {
         String raw = context.getSharedPreferences(PREFS,
                 Context.MODE_PRIVATE)
                 .getString(KEY_SPONSORBLOCK_CATEGORIES, null);
-        if (raw == null || raw.trim().isEmpty()) {
+        if (raw == null) {
+            // Never chosen: every category (the pre-setting default).
             return CATEGORIES;
+        }
+        if (raw.trim().isEmpty() || "none".equals(raw.trim())) {
+            // Explicitly all off. This used to fall back to every
+            // category, so turning all categories off skipped more,
+            // not less.
+            return new String[0];
         }
         List<String> chosen = new ArrayList<String>();
         for (String part : raw.split(",")) {
@@ -440,8 +447,74 @@ public final class CommunityApi {
                 }
             }
         }
-        return chosen.isEmpty() ? CATEGORIES
-                : chosen.toArray(new String[0]);
+        return chosen.toArray(new String[0]);
+    }
+
+    /**
+     * Writes the per-category choice a settings screen picked.
+     * Null restores the never-chosen default (every category); an
+     * empty list means all categories off. Unknown names are dropped.
+     */
+    public static void setEnabledCategories(Context context,
+            java.util.Collection<String> categories) {
+        if (context == null) {
+            return;
+        }
+        SharedPreferences.Editor editor = context
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
+        if (categories == null) {
+            editor.remove(KEY_SPONSORBLOCK_CATEGORIES);
+        } else {
+            StringBuilder raw = new StringBuilder();
+            for (String known : CATEGORIES) {
+                if (categories.contains(known)) {
+                    if (raw.length() > 0) {
+                        raw.append(',');
+                    }
+                    raw.append(known);
+                }
+            }
+            editor.putString(KEY_SPONSORBLOCK_CATEGORIES,
+                    raw.length() == 0 ? "none" : raw.toString());
+        }
+        editor.apply();
+    }
+
+    public static boolean categoryEnabled(Context context,
+            String category) {
+        for (String known : enabledCategories(context)) {
+            if (known.equals(category)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Drops segments whose category the user turned off. Applied at
+     * consumption time too, so segments fetched before a settings
+     * change stop skipping/muting immediately.
+     */
+    public static List<Segment> filterSegments(Context context,
+            List<Segment> segments) {
+        if (segments == null || segments.isEmpty() || context == null) {
+            return segments == null
+                    ? Collections.<Segment>emptyList() : segments;
+        }
+        String[] enabled = enabledCategories(context);
+        if (enabled.length == CATEGORIES.length) {
+            return segments;
+        }
+        List<Segment> kept = new ArrayList<Segment>();
+        for (Segment segment : segments) {
+            for (String category : enabled) {
+                if (category.equals(segment.category)) {
+                    kept.add(segment);
+                    break;
+                }
+            }
+        }
+        return kept;
     }
 
     /** Segments for a video (empty list when none or on any failure). */
@@ -459,6 +532,10 @@ public final class CommunityApi {
                                      final String videoId,
                                      final Callback<List<Segment>> cb) {
         final String[] categories = enabledCategories(context);
+        if (categories.length == 0) {
+            deliver(cb, Collections.<Segment>emptyList());
+            return;
+        }
         final String cacheKey = videoId + "|"
                 + jsonArray(categories);
         if (videoId == null || videoId.isEmpty()) {
@@ -501,8 +578,21 @@ public final class CommunityApi {
 
     /** What a previous fetch already answered, or null. For first frames. */
     public static List<Segment> cachedSegments(String videoId) {
-        return videoId == null ? null
-                : SEGMENT_CACHE.get(videoId + "|" + jsonArray(CATEGORIES));
+        return cachedSegments(null, videoId);
+    }
+
+    /** As above, keyed by the user's current category choice. */
+    public static List<Segment> cachedSegments(Context context,
+            String videoId) {
+        if (videoId == null) {
+            return null;
+        }
+        String[] categories = enabledCategories(context);
+        if (categories.length == 0) {
+            return Collections.emptyList();
+        }
+        return SEGMENT_CACHE.get(videoId + "|"
+                + jsonArray(categories));
     }
 
     /** Parses the hashed-bucket answer down to one video's segments. */
@@ -790,7 +880,7 @@ public final class CommunityApi {
      */
     private static Response get(String url) throws Exception {
         HttpURLConnection conn =
-                (HttpURLConnection) new URL(url).openConnection();
+                (HttpURLConnection) new URL(url).openConnection(Settings.proxy());
         conn.setConnectTimeout(8000);
         conn.setReadTimeout(10000);
         conn.setInstanceFollowRedirects(true);

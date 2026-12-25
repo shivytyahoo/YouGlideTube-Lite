@@ -42,6 +42,11 @@ public final class PlaylistActivity extends Activity {
     public static final String EXTRA_PLAYLIST_THUMB = "playlistThumb";
     public static final String EXTRA_PLAYLIST_COUNT = "playlistCount";
     public static final String EXTRA_PLAYLIST_CHANNEL = "playlistChannel";
+    /** True when this is the signed-in user's own playlist: privacy,
+     * reorder and remove controls appear. Callers that open an
+     * account playlist pass it; public playlists stay read-only. */
+    public static final String EXTRA_PLAYLIST_OWNED = "playlistOwned";
+    public static final String EXTRA_PLAYLIST_PRIVACY = "playlistPrivacy";
 
     private static final int MAX_ITEMS = 200;
 
@@ -61,6 +66,10 @@ public final class PlaylistActivity extends Activity {
     private int totalCount = -1;
     private String failedToken;
     private final List<VideoItem> videos = new ArrayList<VideoItem>();
+    private final List<String> setVideoIds = new ArrayList<String>();
+    private boolean owned;
+    private String privacy = "";
+    private Button privacyButton;
     private final java.util.Set<String> seenSetVideoIds =
             new java.util.HashSet<String>();
 
@@ -70,6 +79,10 @@ public final class PlaylistActivity extends Activity {
         io.github.shivytyahoo.youglidetube.lite.core.Diagnostics.install(this);
         tv = Ui.isTv(this);
         playlistId = getIntent().getStringExtra(EXTRA_PLAYLIST_ID);
+        owned = getIntent().getBooleanExtra(EXTRA_PLAYLIST_OWNED, false);
+        String privacyExtra =
+                getIntent().getStringExtra(EXTRA_PLAYLIST_PRIVACY);
+        privacy = privacyExtra == null ? "" : privacyExtra;
         adapter = new VideoGridAdapter(this, tv);
         View root = buildLayout(
                 getIntent().getStringExtra(EXTRA_PLAYLIST_TITLE),
@@ -159,6 +172,21 @@ public final class PlaylistActivity extends Activity {
                 playFrom(0, true);
             }
         });
+        if (owned) {
+            privacyButton = Ui.button(this, privacyLabel());
+            LinearLayout.LayoutParams privacyParams =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            privacyParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+            actions.addView(privacyButton, privacyParams);
+            privacyButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showPrivacyOptions();
+                }
+            });
+        }
         texts.addView(actions);
         header.addView(texts, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -185,12 +213,51 @@ public final class PlaylistActivity extends Activity {
             @Override
             public void onItemClick(AdapterView<?> parent, View view,
                                     int position, long id) {
+                io.github.shivytyahoo.youglidetube.lite.core.FeedPreview
+                        .stop();
                 playFrom(position, false);
             }
         });
+        grid.setOnItemLongClickListener(
+                new AdapterView.OnItemLongClickListener() {
+                    @Override
+                    public boolean onItemLongClick(AdapterView<?> parent,
+                                                   View view,
+                                                   int position, long id) {
+                        if (!owned) {
+                            return false;
+                        }
+                        showVideoOptions(position);
+                        return true;
+                    }
+                });
+        grid.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+                    @Override
+                    public void onItemSelected(AdapterView<?> parent,
+                                               View view, int position,
+                                               long id) {
+                        if (tv) {
+                            schedulePreview(position);
+                        }
+                    }
+
+                    @Override
+                    public void onNothingSelected(AdapterView<?> parent) {
+                        io.github.shivytyahoo.youglidetube.lite.core
+                                .FeedPreview.stop();
+                    }
+                });
         grid.setOnScrollListener(new AbsListView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(AbsListView view, int state) {
+                if (state != AbsListView.OnScrollListener
+                        .SCROLL_STATE_IDLE) {
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .FeedPreview.stop();
+                } else if (!tv) {
+                    schedulePreview(view.getFirstVisiblePosition());
+                }
             }
 
             @Override
@@ -289,6 +356,7 @@ public final class PlaylistActivity extends Activity {
                         }
                         if (token == null) {
                             videos.clear();
+                            setVideoIds.clear();
                             seenSetVideoIds.clear();
                             if (!page.title.isEmpty()) {
                                 titleView.setText(page.title);
@@ -304,6 +372,7 @@ public final class PlaylistActivity extends Activity {
                             }
                             if (videos.size() < MAX_ITEMS) {
                                 videos.add(entry.video);
+                                setVideoIds.add(entry.setVideoId);
                             }
                         }
                         adapter.setItems(new ArrayList<VideoItem>(videos));
@@ -402,6 +471,227 @@ public final class PlaylistActivity extends Activity {
             }
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    protected void onPause() {
+        io.github.shivytyahoo.youglidetube.lite.core.FeedPreview.stop();
+        super.onPause();
+    }
+
+    private void schedulePreview(final int position) {
+        if (position < 0 || position >= videos.size()
+                || !io.github.shivytyahoo.youglidetube.lite.core
+                        .FeedPreview.enabled(this)) {
+            return;
+        }
+        grid.post(new Runnable() {
+            @Override
+            public void run() {
+                android.view.TextureView surface =
+                        adapter.previewSurface(grid, position);
+                if (surface != null && position < videos.size()) {
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .FeedPreview.schedule(PlaylistActivity.this,
+                                    surface, videos.get(position));
+                }
+            }
+        });
+    }
+
+    private String privacyLabel() {
+        if ("PUBLIC".equals(privacy)) {
+            return "Privacy: Public";
+        }
+        if ("UNLISTED".equals(privacy)) {
+            return "Privacy: Unlisted";
+        }
+        if ("PRIVATE".equals(privacy)) {
+            return "Privacy: Private";
+        }
+        return "Privacy";
+    }
+
+    private void showPrivacyOptions() {
+        showOptions("Playlist privacy",
+                new String[]{"Private", "Unlisted", "Public", "Cancel"},
+                new OptionListener() {
+                    @Override
+                    public void onOption(int index) {
+                        String[] values = {"PRIVATE", "UNLISTED", "PUBLIC"};
+                        if (index >= values.length) {
+                            return;
+                        }
+                        final String value = values[index];
+                        LibraryStore.setServerPlaylistPrivacy(
+                                PlaylistActivity.this, playlistId, value,
+                                new LibraryStore.Callback<Boolean>() {
+                                    @Override
+                                    public void onResult(Boolean ok) {
+                                        privacy = value;
+                                        if (privacyButton != null) {
+                                            privacyButton.setText(
+                                                    privacyLabel());
+                                        }
+                                        toast("Playlist privacy updated");
+                                    }
+
+                                    @Override
+                                    public void onError(String message) {
+                                        toast(message);
+                                    }
+                                });
+                    }
+                });
+    }
+
+    /** Owned-playlist row options: reorder and remove, server-backed. */
+    private void showVideoOptions(final int position) {
+        if (position < 0 || position >= videos.size()) {
+            return;
+        }
+        showOptions(videos.get(position).title,
+                new String[]{"Play", "Move up", "Move down",
+                        "Remove from playlist", "Cancel"},
+                new OptionListener() {
+                    @Override
+                    public void onOption(int index) {
+                        if (index == 0) {
+                            playFrom(position, false);
+                        } else if (index == 1) {
+                            moveVideo(position, -1);
+                        } else if (index == 2) {
+                            moveVideo(position, 1);
+                        } else if (index == 3) {
+                            removeVideo(position);
+                        }
+                    }
+                });
+    }
+
+    private void moveVideo(final int position, int delta) {
+        int target = position + delta;
+        if (target < 0 || target >= videos.size()) {
+            toast(delta < 0 ? "Already at the top"
+                    : "Already at the bottom");
+            return;
+        }
+        String moved = position < setVideoIds.size()
+                ? setVideoIds.get(position) : null;
+        String neighbour = target < setVideoIds.size()
+                ? setVideoIds.get(target) : null;
+        LibraryStore.moveServerVideo(this, playlistId, moved,
+                delta > 0 ? neighbour : null,
+                delta < 0 ? neighbour : null,
+                new LibraryStore.Callback<Boolean>() {
+                    @Override
+                    public void onResult(Boolean ok) {
+                        if (position >= videos.size()
+                                || target >= videos.size()) {
+                            return;
+                        }
+                        VideoItem video = videos.remove(position);
+                        videos.add(target, video);
+                        String setId = position < setVideoIds.size()
+                                ? setVideoIds.remove(position) : null;
+                        setVideoIds.add(
+                                Math.min(target, setVideoIds.size()),
+                                setId);
+                        adapter.setItems(
+                                new ArrayList<VideoItem>(videos));
+                        grid.setSelection(target);
+                        toast("Moved");
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        toast(message);
+                    }
+                });
+    }
+
+    private void removeVideo(final int position) {
+        if (position < 0 || position >= videos.size()) {
+            return;
+        }
+        final VideoItem video = videos.get(position);
+        String setId = position < setVideoIds.size()
+                ? setVideoIds.get(position) : null;
+        LibraryStore.removeFromServerPlaylist(this, playlistId, video.id,
+                setId, new LibraryStore.Callback<Boolean>() {
+                    @Override
+                    public void onResult(Boolean ok) {
+                        if (position < videos.size()
+                                && videos.get(position) == video) {
+                            videos.remove(position);
+                            if (position < setVideoIds.size()) {
+                                setVideoIds.remove(position);
+                            }
+                            adapter.setItems(
+                                    new ArrayList<VideoItem>(videos));
+                        }
+                        toast("Removed from playlist");
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        toast(message);
+                    }
+                });
+    }
+
+    private interface OptionListener {
+        void onOption(int index);
+    }
+
+    private void showOptions(String title, final String[] labels,
+                             final OptionListener listener) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(Ui.dialogBackground(this));
+        int pad = Ui.dp(this, 20);
+        box.setPadding(pad, pad, pad, pad);
+        TextView heading = Ui.text(this, title, 17, Ui.TEXT, true);
+        heading.setMaxLines(2);
+        heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        box.addView(heading);
+        final android.app.AlertDialog dialog =
+                new android.app.AlertDialog.Builder(this).setView(box)
+                        .create();
+        Button first = null;
+        for (int i = 0; i < labels.length; i++) {
+            final int index = i;
+            Button button = Ui.button(this, labels[i]);
+            button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            LinearLayout.LayoutParams params =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.setMargins(0, Ui.dp(this, 8), 0, 0);
+            box.addView(button, params);
+            if (first == null) {
+                first = button;
+            }
+            button.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Ui.safeDismiss(dialog);
+                    listener.onOption(index);
+                }
+            });
+        }
+        Ui.safeShow(PlaylistActivity.this, dialog);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(
+                    Ui.color(android.graphics.Color.TRANSPARENT));
+        }
+        if (first != null) {
+            first.requestFocus();
+        }
+    }
+
+    private void toast(String message) {
+        Ui.safeToast(this, message, Toast.LENGTH_SHORT);
     }
 
     /** Play from an index with the rest of the playlist queued after. */

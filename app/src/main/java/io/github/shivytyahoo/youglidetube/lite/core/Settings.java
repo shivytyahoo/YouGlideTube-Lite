@@ -4,6 +4,14 @@ import android.app.UiModeManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Typed access to every user setting, all in the shared "lite_prefs"
@@ -36,6 +44,52 @@ public final class Settings {
     public static final String KEY_BATTERY_SAVER = "battery_saver";
     public static final String KEY_NOTIFICATIONS_INTERVAL =
             "notifications_interval_hours";
+    /** Per-network quality; -1 inherits {@link #KEY_DEFAULT_QUALITY}. */
+    public static final String KEY_QUALITY_WIFI = "quality_wifi";
+    public static final String KEY_QUALITY_MOBILE = "quality_mobile";
+    public static final String KEY_RESTRICTED_MODE = "restricted_mode";
+    public static final String KEY_PROXY_ENABLED = "proxy_enabled";
+    public static final String KEY_PROXY_TYPE = "proxy_type";
+    public static final String KEY_PROXY_HOST = "proxy_host";
+    public static final String KEY_PROXY_PORT = "proxy_port";
+    public static final String KEY_CUSTOM_SPEEDS_ENABLED =
+            "custom_speeds_enabled";
+    public static final String KEY_CUSTOM_SPEED_PRESETS =
+            "custom_speed_presets";
+    public static final String KEY_FONT = "font_family";
+    public static final String KEY_NAV_ORDER = "nav_order";
+    /**
+     * Custom theme colours share the keys SystemExtras presets write
+     * ("theme_bg"/"theme_surface") plus the accent key above, so the
+     * editor, the presets and every screen reading those keys always
+     * agree; this flag only records that the colours came from the
+     * editor rather than a preset.
+     */
+    public static final String KEY_CUSTOM_THEME = "custom_theme";
+    public static final String KEY_THEME_BG = "theme_bg";
+    public static final String KEY_THEME_SURFACE = "theme_surface";
+
+    public static final int PROXY_HTTP = 0;
+    public static final int PROXY_SOCKS = 1;
+    public static final String[] PROXY_TYPE_NAMES = {"HTTP", "SOCKS"};
+
+    /** System font families (no downloads), index-aligned. */
+    public static final String[] FONT_NAMES = {
+            "System default", "Sans", "Serif", "Monospace",
+            "Condensed", "Light",
+    };
+    public static final String[] FONT_FAMILIES = {
+            "sans-serif", "sans-serif", "serif", "monospace",
+            "sans-serif-condensed", "sans-serif-light",
+    };
+
+    /** Bottom-nav destinations, in their factory order. */
+    public static final String[] NAV_ITEMS = {
+            "home", "shorts", "music", "library", "subs",
+    };
+    public static final String[] NAV_LABELS = {
+            "Home", "Shorts", "Music", "Library", "Subscriptions",
+    };
 
     /** Default-quality choices; 0 means Auto. */
     public static final int[] QUALITY_HEIGHTS =
@@ -182,7 +236,8 @@ public final class Settings {
     /** Speed a new video starts at; the watch page can change it live. */
     public static float playbackSpeed(Context context) {
         float value = prefs(context).getFloat(KEY_PLAYBACK_SPEED, 1f);
-        return value >= 0.25f && value <= 2f ? value : 1f;
+        // Up to 4x so a custom speed preset can be the default too.
+        return value >= 0.25f && value <= 4f ? value : 1f;
     }
 
     public static void setPlaybackSpeed(Context context, float speed) {
@@ -505,5 +560,445 @@ public final class Settings {
 
     public static void setBufferSeconds(Context context, int seconds) {
         prefs(context).edit().putInt(KEY_BUFFER_SECONDS, seconds).apply();
+    }
+
+    // ------------------------------------------- per-network quality
+
+    /** Wi-Fi/ethernet starting quality; -1 inherits the default. */
+    public static int wifiQualityHeight(Context context) {
+        return storedQuality(context, KEY_QUALITY_WIFI);
+    }
+
+    public static void setWifiQualityHeight(Context context, int height) {
+        prefs(context).edit().putInt(KEY_QUALITY_WIFI, height).apply();
+    }
+
+    /** Mobile-data starting quality; -1 inherits the default. */
+    public static int mobileQualityHeight(Context context) {
+        return storedQuality(context, KEY_QUALITY_MOBILE);
+    }
+
+    public static void setMobileQualityHeight(Context context, int height) {
+        prefs(context).edit().putInt(KEY_QUALITY_MOBILE, height).apply();
+    }
+
+    private static int storedQuality(Context context, String key) {
+        int value = prefs(context).getInt(key, -1);
+        if (value == -1) {
+            return -1;
+        }
+        for (int height : QUALITY_HEIGHTS) {
+            if (height == value) {
+                return value;
+            }
+        }
+        return -1;
+    }
+
+    /** Label for a per-network quality value, -1 included. */
+    public static String networkQualityLabel(int height) {
+        return height < 0 ? "Same as default" : qualityLabel(height);
+    }
+
+    /**
+     * True on Wi-Fi or ethernet (the unmetered transports); false on
+     * mobile data and when the network cannot be read, so an unknown
+     * connection falls back to the mobile choice, never the reverse.
+     */
+    public static boolean onWifiOrEthernet(Context context) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            ConnectivityManager manager = (ConnectivityManager)
+                    context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (manager == null) {
+                return false;
+            }
+            Network network = manager.getActiveNetwork();
+            NetworkCapabilities caps = network == null ? null
+                    : manager.getNetworkCapabilities(network);
+            return caps != null && (caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_ETHERNET));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * The starting quality for the connection in use right now: the
+     * Wi-Fi or mobile choice when one is set, else the plain default.
+     * 0 = Auto, same contract as {@link #defaultQualityHeight}. The
+     * watch page and Music should seed a new video from this instead
+     * of defaultQualityHeight so the per-network choices take effect.
+     */
+    public static int effectiveQualityHeight(Context context) {
+        int chosen = onWifiOrEthernet(context)
+                ? wifiQualityHeight(context)
+                : mobileQualityHeight(context);
+        return chosen >= 0 ? chosen : defaultQualityHeight(context);
+    }
+
+    // ---------------------------------------------------- speed presets
+
+    /** Whether the user's own speed list replaces {@link #SPEEDS}. */
+    public static boolean customSpeedsEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_CUSTOM_SPEEDS_ENABLED, false);
+    }
+
+    public static void setCustomSpeedsEnabled(Context context,
+                                              boolean enabled) {
+        prefs(context).edit()
+                .putBoolean(KEY_CUSTOM_SPEEDS_ENABLED, enabled).apply();
+    }
+
+    /** Raw comma list as typed, e.g. "0.5, 1, 1.5, 2, 3". */
+    public static String customSpeedPresetsRaw(Context context) {
+        String raw = prefs(context).getString(KEY_CUSTOM_SPEED_PRESETS, "");
+        return raw == null ? "" : raw;
+    }
+
+    public static void setCustomSpeedPresetsRaw(Context context, String raw) {
+        prefs(context).edit().putString(KEY_CUSTOM_SPEED_PRESETS,
+                raw == null ? "" : raw.trim()).apply();
+    }
+
+    /**
+     * The speed choices every picker should offer: the custom list
+     * when enabled and it parses to at least one value in 0.25-4x
+     * (sorted, de-duplicated), otherwise the built-in {@link #SPEEDS}
+     * ladder. Never empty.
+     */
+    public static float[] speedPresets(Context context) {
+        if (!customSpeedsEnabled(context)) {
+            return SPEEDS;
+        }
+        float[] parsed = parseSpeedPresets(customSpeedPresetsRaw(context));
+        return parsed.length == 0 ? SPEEDS : parsed;
+    }
+
+    /** Parse a comma/space speed list; invalid entries are dropped. */
+    public static float[] parseSpeedPresets(String raw) {
+        List<Float> values = new ArrayList<Float>();
+        if (raw != null) {
+            for (String part : raw.split("[,\\s]+")) {
+                if (part.isEmpty()) {
+                    continue;
+                }
+                try {
+                    float value = Float.parseFloat(part);
+                    if (value >= 0.25f && value <= 4f
+                            && !values.contains(value)) {
+                        values.add(value);
+                    }
+                } catch (NumberFormatException ignored) {
+                    // One bad entry must not lose the rest.
+                }
+            }
+        }
+        java.util.Collections.sort(values);
+        float[] out = new float[values.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = values.get(i);
+        }
+        return out;
+    }
+
+    /** "0.5x, 1x, 1.5x" style label for the preset list in force. */
+    public static String speedPresetsLabel(Context context) {
+        StringBuilder sb = new StringBuilder();
+        for (float speed : speedPresets(context)) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append(trimFloat(speed)).append('x');
+        }
+        return sb.toString();
+    }
+
+    // --------------------------------------------------- restricted mode
+
+    /**
+     * Restricted Mode: hide mature content. The feed/player request
+     * builders are the consumer: when this is on they must send
+     * context.user.lockedSafetyMode=true and racyCheckOk /
+     * contentCheckOk=false (the same fields the main app sends).
+     */
+    public static boolean restrictedMode(Context context) {
+        return prefs(context).getBoolean(KEY_RESTRICTED_MODE, false);
+    }
+
+    public static void setRestrictedMode(Context context, boolean enabled) {
+        prefs(context).edit()
+                .putBoolean(KEY_RESTRICTED_MODE, enabled).apply();
+    }
+
+    /** Context-free read for the request builders; off until captured. */
+    public static boolean restrictedMode() {
+        Context context = appContext;
+        return context != null && restrictedMode(context);
+    }
+
+    // ------------------------------------------------------------ proxy
+
+    public static boolean proxyEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_PROXY_ENABLED, false);
+    }
+
+    public static void setProxyEnabled(Context context, boolean enabled) {
+        prefs(context).edit()
+                .putBoolean(KEY_PROXY_ENABLED, enabled).apply();
+    }
+
+    /** {@link #PROXY_HTTP} or {@link #PROXY_SOCKS}. */
+    public static int proxyType(Context context) {
+        return prefs(context).getInt(KEY_PROXY_TYPE, PROXY_HTTP)
+                == PROXY_SOCKS ? PROXY_SOCKS : PROXY_HTTP;
+    }
+
+    public static void setProxyType(Context context, int type) {
+        prefs(context).edit().putInt(KEY_PROXY_TYPE,
+                type == PROXY_SOCKS ? PROXY_SOCKS : PROXY_HTTP).apply();
+    }
+
+    public static String proxyHost(Context context) {
+        String host = prefs(context).getString(KEY_PROXY_HOST, "");
+        return host == null ? "" : host.trim();
+    }
+
+    public static void setProxyHost(Context context, String host) {
+        prefs(context).edit().putString(KEY_PROXY_HOST,
+                host == null ? "" : host.trim()).apply();
+    }
+
+    public static int proxyPort(Context context) {
+        int port = prefs(context).getInt(KEY_PROXY_PORT, 0);
+        return port >= 1 && port <= 65535 ? port : 0;
+    }
+
+    public static void setProxyPort(Context context, int port) {
+        prefs(context).edit().putInt(KEY_PROXY_PORT, port).apply();
+    }
+
+    /** True only when the proxy is on AND fully addressed. */
+    public static boolean proxyConfigured(Context context) {
+        return proxyEnabled(context) && !proxyHost(context).isEmpty()
+                && proxyPort(context) > 0;
+    }
+
+    /** "HTTP 127.0.0.1:8080", "Off", or "On, needs host and port". */
+    public static String proxyLabel(Context context) {
+        if (!proxyEnabled(context)) {
+            return "Off";
+        }
+        if (!proxyConfigured(context)) {
+            return "On, needs host and port";
+        }
+        return PROXY_TYPE_NAMES[proxyType(context)] + " "
+                + proxyHost(context) + ":" + proxyPort(context);
+    }
+
+    /**
+     * The java.net proxy to open connections through, or null for a
+     * direct connection (proxy off or incompletely addressed, so a
+     * half-typed host never silently breaks every request). Http
+     * already routes through this; any other code opening its own
+     * HttpURLConnection should pass it to URL.openConnection(proxy).
+     */
+    public static Proxy proxy(Context context) {
+        if (context == null || !proxyConfigured(context)) {
+            return Proxy.NO_PROXY;
+        }
+        Proxy.Type type = proxyType(context) == PROXY_SOCKS
+                ? Proxy.Type.SOCKS : Proxy.Type.HTTP;
+        return new Proxy(type, new InetSocketAddress(
+                proxyHost(context), proxyPort(context)));
+    }
+
+    /** Context-free read for Http; direct until a context is captured. */
+    public static Proxy proxy() {
+        Context context = appContext;
+        return context == null ? Proxy.NO_PROXY : proxy(context);
+    }
+
+    // ---------------------------------------------- custom theme + font
+
+    public static boolean customThemeEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_CUSTOM_THEME, false);
+    }
+
+    /**
+     * Theme background in force, or {@code fallback} when neither a
+     * preset nor the editor has written one yet, so the factory look
+     * is untouched until the user actually picks a theme.
+     */
+    public static int themeBackground(Context context, int fallback) {
+        SharedPreferences prefs = prefs(context);
+        return prefs.contains(KEY_THEME_BG)
+                ? prefs.getInt(KEY_THEME_BG, fallback) : fallback;
+    }
+
+    /** Theme surface in force, same fallback rule as the background. */
+    public static int themeSurface(Context context, int fallback) {
+        SharedPreferences prefs = prefs(context);
+        return prefs.contains(KEY_THEME_SURFACE)
+                ? prefs.getInt(KEY_THEME_SURFACE, fallback) : fallback;
+    }
+
+    /**
+     * Save the editor's three colours. They land in the same keys the
+     * preset themes write, so Settings, Extras and Ui all follow at
+     * once, and picking a preset later simply overwrites them.
+     */
+    public static void setCustomTheme(Context context, int accent,
+                                      int background, int surface) {
+        prefs(context).edit()
+                .putBoolean(KEY_CUSTOM_THEME, true)
+                .putInt(KEY_THEME_BG, background)
+                .putInt(KEY_THEME_SURFACE, surface)
+                .apply();
+        setAccentColor(context, accent);
+    }
+
+    /** Editor is done: colours stay, the "custom" label goes. */
+    public static void clearCustomThemeFlag(Context context) {
+        prefs(context).edit().putBoolean(KEY_CUSTOM_THEME, false).apply();
+    }
+
+    /** "#RRGGBB" for a colour, for the editor's hex field. */
+    public static String colorHex(int color) {
+        return String.format("#%06X", color & 0xFFFFFF);
+    }
+
+    /** Parse "#RRGGBB"/"RRGGBB"; null when it is not a colour. */
+    public static Integer parseColorHex(String text) {
+        if (text == null) {
+            return null;
+        }
+        String value = text.trim();
+        if (value.startsWith("#")) {
+            value = value.substring(1);
+        }
+        if (value.length() != 6) {
+            return null;
+        }
+        try {
+            return 0xFF000000 | Integer.parseInt(value, 16);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** Chosen system font, an index into {@link #FONT_NAMES}. */
+    public static int fontIndex(Context context) {
+        int index = prefs(context).getInt(KEY_FONT, 0);
+        return index < 0 || index >= FONT_NAMES.length ? 0 : index;
+    }
+
+    public static void setFontIndex(Context context, int index) {
+        prefs(context).edit().putInt(KEY_FONT,
+                index < 0 || index >= FONT_NAMES.length ? 0 : index)
+                .apply();
+    }
+
+    /** Font family name for Typeface.create, e.g. "serif". */
+    public static String fontFamily(Context context) {
+        return FONT_FAMILIES[fontIndex(context)];
+    }
+
+    // -------------------------------------------------------- nav order
+
+    /**
+     * Bottom-nav order in force: always a full permutation of
+     * {@link #NAV_ITEMS}. A stored value that is missing, duplicated
+     * or unknown falls back to the factory order rather than losing
+     * a destination. MainActivity's bottom nav should build its
+     * buttons in this order (labels from {@link #navLabel}).
+     */
+    public static String[] navOrder(Context context) {
+        String raw = prefs(context).getString(KEY_NAV_ORDER, "");
+        List<String> order = new ArrayList<String>();
+        if (raw != null) {
+            for (String item : raw.split(",")) {
+                String id = item.trim();
+                if (isNavItem(id) && !order.contains(id)) {
+                    order.add(id);
+                }
+            }
+        }
+        for (String item : NAV_ITEMS) {
+            if (!order.contains(item)) {
+                order.add(item);
+            }
+        }
+        return order.toArray(new String[0]);
+    }
+
+    public static void setNavOrder(Context context, String[] order) {
+        StringBuilder sb = new StringBuilder();
+        if (order != null) {
+            for (String item : order) {
+                if (isNavItem(item)) {
+                    if (sb.length() > 0) {
+                        sb.append(',');
+                    }
+                    sb.append(item);
+                }
+            }
+        }
+        prefs(context).edit().putString(KEY_NAV_ORDER, sb.toString())
+                .apply();
+    }
+
+    /** Move one destination up (-1) or down (+1); ends stay put. */
+    public static void moveNavItem(Context context, int index, int delta) {
+        String[] order = navOrder(context);
+        int target = index + delta;
+        if (index < 0 || index >= order.length
+                || target < 0 || target >= order.length) {
+            return;
+        }
+        String held = order[index];
+        order[index] = order[target];
+        order[target] = held;
+        setNavOrder(context, order);
+    }
+
+    public static void resetNavOrder(Context context) {
+        prefs(context).edit().remove(KEY_NAV_ORDER).apply();
+    }
+
+    public static String navLabel(String item) {
+        for (int i = 0; i < NAV_ITEMS.length; i++) {
+            if (NAV_ITEMS[i].equals(item)) {
+                return NAV_LABELS[i];
+            }
+        }
+        return item == null ? "" : item;
+    }
+
+    /** "Home, Shorts, Music, Library, Subscriptions" style label. */
+    public static String navOrderLabel(Context context) {
+        StringBuilder sb = new StringBuilder();
+        for (String item : navOrder(context)) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append(navLabel(item));
+        }
+        return sb.toString();
+    }
+
+    private static boolean isNavItem(String item) {
+        if (item != null) {
+            for (String known : NAV_ITEMS) {
+                if (known.equals(item)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

@@ -88,6 +88,7 @@ public final class LibraryActivity extends Activity {
     private static final int ACTION_PLAY_ALL = 7;
     private static final int ACTION_SHUFFLE = 8;
     private static final int ACTION_SIGN_IN = 9;
+    private static final int ACTION_NEW_SERVER_PLAYLIST = 10;
 
     private boolean tv;
     private int tab = TAB_PLAYLISTS;
@@ -406,6 +407,8 @@ public final class LibraryActivity extends Activity {
                     + serverError));
             rows.add(actionRow(ACTION_RETRY_SERVER, "Try again"));
         } else if (serverPlaylists != null) {
+            rows.add(actionRow(ACTION_NEW_SERVER_PLAYLIST,
+                    "New account playlist"));
             for (Playlist playlist : serverPlaylists) {
                 rows.add(playlistRow(playlist));
             }
@@ -671,6 +674,9 @@ public final class LibraryActivity extends Activity {
                             }
                         });
                 break;
+            case ACTION_NEW_SERVER_PLAYLIST:
+                showCreateServerPlaylist();
+                break;
             case ACTION_LOAD_MORE:
                 loadMoreDetail();
                 break;
@@ -715,9 +721,13 @@ public final class LibraryActivity extends Activity {
     private boolean onRowOptions(final Row row) {
         if (row.kind == ROW_PLAYLIST && row.playlist != null
                 && row.playlist.server) {
+            String privacyLabel = "Privacy"
+                    + (row.playlist.privacy == null
+                            || row.playlist.privacy.isEmpty() ? ""
+                            : ": " + privacyName(row.playlist.privacy));
             showOptions(row.playlist.name,
                     new String[]{"Open", "Play all", "Shuffle play",
-                            "Rename", "Delete playlist"},
+                            "Rename", privacyLabel, "Delete playlist"},
                     new OptionListener() {
                         @Override
                         public void onOption(int index) {
@@ -755,6 +765,8 @@ public final class LibraryActivity extends Activity {
                                                         });
                                             }
                                         });
+                            } else if (index == 4) {
+                                showPrivacyOptions(row.playlist);
                             } else {
                                 showOptions("Delete \"" + row.playlist.name + "\"?",
                                         new String[]{"Delete", "Cancel"}, 1,
@@ -1028,6 +1040,113 @@ public final class LibraryActivity extends Activity {
                 });
     }
 
+    private static String privacyName(String privacy) {
+        if ("PUBLIC".equals(privacy)) {
+            return "Public";
+        }
+        if ("UNLISTED".equals(privacy)) {
+            return "Unlisted";
+        }
+        if ("PRIVATE".equals(privacy)) {
+            return "Private";
+        }
+        return privacy;
+    }
+
+    /** Create on the account: name, then privacy, then the endpoint. */
+    private void showCreateServerPlaylist() {
+        if (!Auth.get(this).signedIn()) {
+            toast("Sign in first.");
+            return;
+        }
+        showNameDialog("New account playlist", "", "Next",
+                new NameListener() {
+                    @Override
+                    public void onName(final String name) {
+                        showOptions("Playlist privacy",
+                                new String[]{"Private", "Unlisted",
+                                        "Public", "Cancel"}, 3,
+                                new OptionListener() {
+                                    @Override
+                                    public void onOption(int index) {
+                                        String[] values = {"PRIVATE",
+                                                "UNLISTED", "PUBLIC"};
+                                        if (index >= values.length) {
+                                            return;
+                                        }
+                                        toast("Creating playlist...");
+                                        LibraryStore.createServerPlaylist(
+                                                LibraryActivity.this, name,
+                                                values[index], null,
+                                                new LibraryStore
+                                                        .Callback<String>() {
+                                                    @Override
+                                                    public void onResult(
+                                                            String id) {
+                                                        if (isFinishing()
+                                                                || isDestroyed()) {
+                                                            return;
+                                                        }
+                                                        toast("Playlist "
+                                                                + "created.");
+                                                        serverPlaylists =
+                                                                null;
+                                                        loadServerPlaylists();
+                                                        rebuildRows();
+                                                    }
+
+                                                    @Override
+                                                    public void onError(
+                                                            String message) {
+                                                        toast(message);
+                                                    }
+                                                });
+                                    }
+                                });
+                    }
+                });
+    }
+
+    private void showPrivacyOptions(final Playlist playlist) {
+        showOptions("Privacy - " + playlist.name,
+                new String[]{"Private", "Unlisted", "Public", "Cancel"},
+                3, new OptionListener() {
+                    @Override
+                    public void onOption(int index) {
+                        String[] values = {"PRIVATE", "UNLISTED", "PUBLIC"};
+                        if (index >= values.length) {
+                            return;
+                        }
+                        final String value = values[index];
+                        LibraryStore.setServerPlaylistPrivacy(
+                                LibraryActivity.this, playlist.id, value,
+                                new LibraryStore.Callback<Boolean>() {
+                                    @Override
+                                    public void onResult(Boolean ok) {
+                                        if (isFinishing()
+                                                || isDestroyed()) {
+                                            return;
+                                        }
+                                        playlist.privacy = value;
+                                        rebuildRows();
+                                        toast("Playlist is now "
+                                                + privacyName(value)
+                                                        .toLowerCase(
+                                                                java.util
+                                                                        .Locale
+                                                                        .US)
+                                                + ".");
+                                    }
+
+                                    @Override
+                                    public void onError(String message) {
+                                        toast(message);
+                                    }
+                                });
+                    }
+                });
+    }
+
     private void loadServerPlaylists() {
         if (serverLoading) {
             return;
@@ -1261,7 +1380,12 @@ public final class LibraryActivity extends Activity {
         row.label = playlist.name;
         String count = playlist.videoCount >= 0
                 ? countLabel(playlist.videoCount) : "Playlist";
-        row.sublabel = count + (playlist.server ? " - Your account" : " - On this device");
+        row.sublabel = count + (playlist.server
+                ? " - Your account"
+                        + (playlist.privacy == null
+                                || playlist.privacy.isEmpty() ? ""
+                                : " - " + privacyName(playlist.privacy))
+                : " - On this device");
         return row;
     }
 

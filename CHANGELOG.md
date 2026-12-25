@@ -30,14 +30,26 @@ below are the per-release history, newest first.
   the real server row so edit/delete/like/reply work, post and poll
   votes ignore double-taps, dismissed notifications stay dismissed,
   and comment/post notifications open the right place.
-- Playback restored to the exact 0.0.1 method (same-version
-  update): the audit round's playback-path changes were reverted
-  wholesale after video start broke, keeping only the TV focus,
-  comments/posts and parity-wiring fixes.
+- Playback is exactly the proven 0.0.1 method, untouched by the
+  audit and parity work.
 - Parity wiring: guest Continue watching / Because you watched
   shelves now show on Home, ListenBrainz scrobbling actually fires
   from Music, and home-screen widgets refresh on play/pause and
   history changes. README feature list corrected to match the app.
+- Parity completion (same-version update): optional muted feed
+  previews; song recognition, lock-screen
+  player, Last.fm, lyrics romanisation/share cards, animated
+  artwork, real YouTube Music shelves and artist pages; custom
+  theme editor, fonts, navigation order, global theme background,
+  proxy settings for app requests/downloads and speed presets; subscriptions manage/sort; account playlist
+  create/privacy/reorder; multi-audio and subtitle-file downloads
+  and per-channel auto-download; DLNA cast remote controls;
+  SponsorBlock categories and segment submit. Comment fixes:
+  nested-reply
+  binding, stale write-token refresh, working Oldest sort,
+  post-comment sort chips and TV reply actions, vote guards, and
+  the AI filter on Home/Search/Channel. Chromecast remains DLNA
+  only because the Cast SDK does not fit the size budget.
 
 ## 0.0.1 Stable — full TV audit (same-version update)
 

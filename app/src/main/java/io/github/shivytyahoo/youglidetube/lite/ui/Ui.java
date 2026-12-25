@@ -30,6 +30,8 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import io.github.shivytyahoo.youglidetube.lite.core.Settings;
+
 /**
  * Hand-written design system for the code-built UI. Everything is drawn
  * in code — colours, gradients, rounded corners, rings, ripples — so the
@@ -410,8 +412,77 @@ public final class Ui {
     }
 
     public static int accent(Context context) {
-        return io.github.shivytyahoo.youglidetube.lite.core.Settings
-                .accentColor(context);
+        return Settings.accentColor(context);
+    }
+
+    /**
+     * Theme background in force: the preset/custom colour once the
+     * user has picked one, the factory {@link #BG} before that, so
+     * the shipped look never changes on its own. Screens should paint
+     * their root with this (or {@link #applyThemeBackground}) instead
+     * of the BG constant so themes reach them.
+     */
+    public static int background(Context context) {
+        return context == null ? BG
+                : Settings.themeBackground(context, BG);
+    }
+
+    /** Theme surface in force, same fallback rule as the background. */
+    public static int surface(Context context) {
+        return context == null ? SURFACE
+                : Settings.themeSurface(context, SURFACE);
+    }
+
+    /** Raised surface: the theme surface lifted toward white. */
+    public static int surfaceLight(Context context) {
+        int surface = surface(context);
+        return surface == SURFACE ? SURFACE_LIGHT : lighten(surface);
+    }
+
+    /**
+     * Paint a screen root (and, for an activity, its window) with the
+     * theme background. This is the one call every screen needs for
+     * preset/custom themes to apply globally; LiteApp already paints
+     * every activity's decor, this covers the content root itself.
+     */
+    public static void applyThemeBackground(View root) {
+        if (root != null) {
+            root.setBackgroundColor(background(root.getContext()));
+        }
+    }
+
+    public static void applyThemeBackground(Activity activity) {
+        if (activity == null || activity.getWindow() == null) {
+            return;
+        }
+        int bg = background(activity);
+        activity.getWindow().setBackgroundDrawable(new ColorDrawable(bg));
+        View content = activity.findViewById(android.R.id.content);
+        if (content != null) {
+            content.setBackgroundColor(bg);
+        }
+    }
+
+    /**
+     * The user's chosen system font. The factory choice keeps the
+     * shipped look exactly (sans-serif, medium for bold); any other
+     * family is used for both weights, bold via the style flag.
+     */
+    public static Typeface typeface(Context context, boolean bold) {
+        if (context == null || Settings.fontIndex(context) == 0) {
+            return bold
+                    ? Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    : Typeface.create("sans-serif", Typeface.NORMAL);
+        }
+        return Typeface.create(Settings.fontFamily(context),
+                bold ? Typeface.BOLD : Typeface.NORMAL);
+    }
+
+    /** Apply the chosen font to a text view built outside {@link #text}. */
+    public static void applyFont(TextView view, boolean bold) {
+        if (view != null) {
+            view.setTypeface(typeface(view.getContext(), bold));
+        }
     }
 
     public static TextView text(Context context, String value, float sp, int color,
@@ -420,9 +491,7 @@ public final class Ui {
         view.setText(value);
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         view.setTextColor(color);
-        if (bold) {
-            view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        }
+        view.setTypeface(typeface(context, bold));
         view.setLineSpacing(0, 1.12f);
         return view;
     }
@@ -465,7 +534,7 @@ public final class Ui {
     public static android.graphics.drawable.Drawable buttonBackground(
             Context context) {
         GradientDrawable focused = pill(context, accent(context), false);
-        GradientDrawable normal = pill(context, SURFACE_LIGHT, true);
+        GradientDrawable normal = pill(context, surfaceLight(context), true);
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_focused}, focused);
         states.addState(new int[]{android.R.attr.state_pressed}, focused);
@@ -482,7 +551,8 @@ public final class Ui {
                                                    boolean selected) {
         GradientDrawable focused = pill(context, accent(context), false);
         GradientDrawable normal = pill(context,
-                selected ? SURFACE_LIGHT : Color.TRANSPARENT, selected);
+                selected ? surfaceLight(context) : Color.TRANSPARENT,
+                selected);
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_focused}, focused);
         states.addState(new int[]{android.R.attr.state_pressed}, focused);
@@ -509,7 +579,8 @@ public final class Ui {
         // Focused fill must differ from the normal fill, or only the
         // ring shows and low-contrast rows look unfocused on TV.
         int focusedColor = normalColor == SURFACE_LIGHT
-                ? BORDER : SURFACE_LIGHT;
+                || normalColor == surfaceLight(context)
+                ? BORDER : surfaceLight(context);
         GradientDrawable focused = new GradientDrawable();
         focused.setShape(GradientDrawable.RECTANGLE);
         focused.setColor(focusedColor);
@@ -520,7 +591,7 @@ public final class Ui {
         selected.setColor(focusedColor);
         selected.setCornerRadius(dp(context, radiusDp));
         selected.setStroke(dp(context, 1), BORDER);
-        GradientDrawable disabled = rounded(context, SURFACE, radiusDp);
+        GradientDrawable disabled = rounded(context, surface(context), radiusDp);
         GradientDrawable normal = rounded(context, normalColor, radiusDp);
         StateListDrawable states = new StateListDrawable();
         // Focus first: a focused+selected row must show the ring.
@@ -541,14 +612,14 @@ public final class Ui {
             Context context, boolean active) {
         GradientDrawable focused = new GradientDrawable();
         focused.setShape(GradientDrawable.RECTANGLE);
-        focused.setColor(active ? accent(context) : SURFACE_LIGHT);
+        focused.setColor(active ? accent(context) : surfaceLight(context));
         focused.setCornerRadius(dp(context, 999));
         focused.setStroke(dp(context, FOCUS_RING_DP), Color.WHITE);
         // Selected mirrors active, so a caller refreshing chips via
         // setSelected() (without rebuilding backgrounds) stays right.
         GradientDrawable selected = rounded(context, accent(context), 999);
         GradientDrawable normal = rounded(context,
-                active ? accent(context) : SURFACE, 999);
+                active ? accent(context) : surface(context), 999);
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_focused}, focused);
         states.addState(new int[]{android.R.attr.state_pressed}, focused);
@@ -597,9 +668,11 @@ public final class Ui {
 
     /** Card surface: layered slate with a hairline border. */
     public static GradientDrawable cardBackground(Context context) {
+        int surface = surface(context);
         GradientDrawable drawable = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xFF1A202E, SURFACE});
+                new int[]{surface == SURFACE ? 0xFF1A202E
+                        : lighten(surface), surface});
         drawable.setShape(GradientDrawable.RECTANGLE);
         drawable.setCornerRadius(dp(context, RADIUS_CARD));
         drawable.setStroke(dp(context, 1), BORDER);
@@ -608,9 +681,12 @@ public final class Ui {
 
     /** Dialog sheet: deep surface, big radius, hairline border. */
     public static GradientDrawable dialogBackground(Context context) {
+        int surface = surface(context);
         GradientDrawable drawable = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xFF1C2231, 0xFF12161F});
+                surface == SURFACE
+                        ? new int[]{0xFF1C2231, 0xFF12161F}
+                        : new int[]{lighten(surface), surface});
         drawable.setShape(GradientDrawable.RECTANGLE);
         drawable.setCornerRadius(dp(context, RADIUS_DIALOG));
         drawable.setStroke(dp(context, 1), BORDER);
@@ -732,7 +808,7 @@ public final class Ui {
                 new int[]{onAccentText(context), onAccentText(context),
                         TEXT}));
         button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setTypeface(typeface(context, true));
         // One line always: a squeezed button must never wrap letter by letter.
         button.setSingleLine(true);
         button.setMinWidth(0);
@@ -831,7 +907,7 @@ public final class Ui {
 
         public SkeletonView(Context context) {
             super(context);
-            paint.setColor(SURFACE_LIGHT);
+            paint.setColor(surfaceLight(context));
         }
 
         @Override

@@ -693,6 +693,109 @@ public final class CastDlna {
         });
     }
 
+    /** Everything the remote UI shows, in one round trip set. */
+    public static final class Status {
+        public String transportState = "";
+        public long positionMs = -1;
+        public long durationMs = -1;
+        public int volume = -1;
+        public boolean playing;
+    }
+
+    /**
+     * Combined status for the cast remote: transport state, position
+     * and volume. Each leg is best-effort — a renderer that refuses
+     * volume still reports position — and the callback always fires.
+     */
+    public static void status(final Device device,
+                              final Callback<Status> cb) {
+        POOL.execute(new Runnable() {
+            @Override
+            public void run() {
+                Status status = new Status();
+                try {
+                    String reply = soap(device, "GetTransportInfo",
+                            "<InstanceID>0</InstanceID>");
+                    status.transportState =
+                            xmlText(reply, "CurrentTransportState");
+                    status.playing = "PLAYING".equals(
+                            status.transportState);
+                    if (currentState != null
+                            && !status.transportState.isEmpty()) {
+                        currentState.playing = status.playing;
+                    }
+                } catch (Exception ignored) {
+                }
+                try {
+                    String reply = soap(device, "GetPositionInfo",
+                            "<InstanceID>0</InstanceID>");
+                    status.positionMs = parseHms(xmlText(reply, "RelTime"));
+                    status.durationMs =
+                            parseHms(xmlText(reply, "TrackDuration"));
+                    if (status.durationMs <= 0 && currentState != null) {
+                        status.durationMs = currentState.durationMs;
+                    }
+                } catch (Exception ignored) {
+                }
+                if (device.volumeControlUrl != null
+                        && !device.volumeControlUrl.isEmpty()) {
+                    try {
+                        String reply = soap(device, RENDERING_CONTROL,
+                                device.volumeControlUrl, "GetVolume",
+                                "<InstanceID>0</InstanceID>"
+                                        + "<Channel>Master</Channel>");
+                        String value = xmlText(reply, "CurrentVolume");
+                        status.volume = value.isEmpty() ? -1
+                                : Integer.parseInt(value);
+                    } catch (Exception ignored) {
+                    }
+                }
+                deliver(cb, status);
+            }
+        });
+    }
+
+    /** Relative seek for the remote's -10s/+10s keys. */
+    public static void seekRelative(final Device device,
+                                    final long deltaMs,
+                                    final Callback<Boolean> cb) {
+        positionInfo(device, new Callback<PositionInfo>() {
+            @Override
+            public void onResult(PositionInfo info) {
+                long target = Math.max(0,
+                        (info.positionMs < 0 ? 0 : info.positionMs)
+                                + deltaMs);
+                if (info.durationMs > 0) {
+                    target = Math.min(target, info.durationMs);
+                }
+                seek(device, target, cb);
+            }
+
+            @Override
+            public void onError(String message) {
+                cb.onError(message);
+            }
+        });
+    }
+
+    /**
+     * Chromecast, honestly: the Cast protocol (CASTV2 over TLS with
+     * protobuf framing plus a registered receiver app id) has no
+     * hand-written equivalent that fits Lite's size ceiling, and the
+     * Cast SDK is exactly the heavy library this app refuses. DLNA
+     * renderers — most smart TVs — are the supported cast target;
+     * a Chromecast-only TV will not appear in discovery. The UI
+     * shows this note instead of a dead Chromecast button.
+     */
+    public static final String CHROMECAST_NOTE =
+            "Chromecast is not supported in Lite (it needs Google's "
+                    + "Cast SDK, which is too heavy for this app). "
+                    + "DLNA TVs on the same Wi-Fi work from here.";
+
+    public static boolean chromecastSupported() {
+        return false;
+    }
+
     private static void simple(final Device device, final String action,
                                final String args,
                                final Callback<Boolean> cb) {

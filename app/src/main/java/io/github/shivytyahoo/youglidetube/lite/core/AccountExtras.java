@@ -520,7 +520,7 @@ public final class AccountExtras {
             sb.append(e.getKey()).append('=').append(e.getValue());
         }
         HttpURLConnection conn =
-                (HttpURLConnection) new URL(sb.toString()).openConnection();
+                (HttpURLConnection) new URL(sb.toString()).openConnection(Settings.proxy());
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(15000);
         conn.setRequestProperty("User-Agent", oauth ? TV_UA : WEB_UA);
@@ -1300,42 +1300,152 @@ public final class AccountExtras {
                 session.writes.add(write);
             }
         }
-        if (session.writes.isEmpty()) {
-            // Replies payloads carry bare commentViewModel holders;
-            // their toolbar/menu endpoints ride the holder scope.
-            List<JSONObject> holders = new ArrayList<JSONObject>();
-            collectObjects(root, "commentViewModel", holders, 0);
-            for (JSONObject holder : holders) {
-                JSONObject vm = holder.optJSONObject("commentViewModel");
-                if (vm == null) {
-                    vm = holder;
-                }
-                JSONObject entity = entities.get(str(vm, "commentKey"));
-                CommentWrite write = writeFromSurface(
-                        surfaceFor(vm, entity, surfaces), entity);
-                if (write == null) {
-                    write = writeFrom(holder, entity);
-                }
-                if (write != null) {
-                    session.writes.add(write);
-                }
+        // Replies payloads carry bare commentViewModel holders beside
+        // (and sometimes instead of) the parent thread. Collect them
+        // ALWAYS, not only when no thread was found: a replies page
+        // that also carries its parent thread used to yield only the
+        // parent's write, so reply-in-reply and reply likes found no
+        // token for the row the user tapped. Deduped by comment id
+        // (author+text only as a last resort).
+        List<JSONObject> holders = new ArrayList<JSONObject>();
+        collectObjects(root, "commentViewModel", holders, 0);
+        for (JSONObject holder : holders) {
+            JSONObject vm = holder.optJSONObject("commentViewModel");
+            if (vm == null) {
+                vm = holder;
             }
+            JSONObject entity = entities.get(str(vm, "commentKey"));
+            CommentWrite write = writeFromSurface(
+                    surfaceFor(vm, entity, surfaces), entity);
+            if (write == null) {
+                write = writeFrom(holder, entity);
+            }
+            addWrite(session, write);
         }
-        if (session.writes.isEmpty()) {
-            for (JSONObject entity : entities.values()) {
-                CommentWrite write = writeFromSurface(
-                        surfaceFor(null, entity, surfaces), entity);
-                if (write == null) {
-                    write = writeFrom(entity, entity);
-                }
-                if (write != null) {
-                    session.writes.add(write);
-                }
+        for (JSONObject entity : entities.values()) {
+            CommentWrite write = writeFromSurface(
+                    surfaceFor(null, entity, surfaces), entity);
+            if (write == null) {
+                write = writeFrom(entity, entity);
             }
+            addWrite(session, write);
         }
         return session;
     }
 
+
+    /** Adds a write unless the same comment is already in the session. */
+    private static void addWrite(CommentSession session, CommentWrite write) {
+        if (write == null) {
+            return;
+        }
+        for (CommentWrite existing : session.writes) {
+            boolean sameId = !write.commentId.isEmpty()
+                    && write.commentId.equals(existing.commentId);
+            boolean sameRow = write.commentId.isEmpty()
+                    && existing.commentId.isEmpty()
+                    && write.author.equals(existing.author)
+                    && write.textPrefix.equals(existing.textPrefix)
+                    && !write.textPrefix.isEmpty();
+            if (sameId || sameRow) {
+                // Keep whichever copy carries more tokens.
+                mergeWrite(existing, write);
+                return;
+            }
+        }
+        session.writes.add(write);
+    }
+
+    private static void mergeWrite(CommentWrite into, CommentWrite from) {
+        if (into.likeEndpointJson.isEmpty()) {
+            into.likeEndpointJson = from.likeEndpointJson;
+        }
+        if (into.unlikeEndpointJson.isEmpty()) {
+            into.unlikeEndpointJson = from.unlikeEndpointJson;
+        }
+        if (into.dislikeEndpointJson.isEmpty()) {
+            into.dislikeEndpointJson = from.dislikeEndpointJson;
+        }
+        if (into.undislikeEndpointJson.isEmpty()) {
+            into.undislikeEndpointJson = from.undislikeEndpointJson;
+        }
+        if (into.deleteEndpointJson.isEmpty()) {
+            into.deleteEndpointJson = from.deleteEndpointJson;
+        }
+        if (into.createReplyParams.isEmpty()) {
+            into.createReplyParams = from.createReplyParams;
+        }
+        if (into.updateCommentParams.isEmpty()) {
+            into.updateCommentParams = from.updateCommentParams;
+        }
+        if (into.updateReplyParams.isEmpty()) {
+            into.updateReplyParams = from.updateReplyParams;
+        }
+        if (into.commentId.isEmpty()) {
+            into.commentId = from.commentId;
+        }
+    }
+
+    /**
+     * The write bound to one server row: exact comment id first, then
+     * author + text prefix. This is the nested-reply binding: a reply
+     * row matched by id can never receive its parent's (or a sibling
+     * reply's) like/reply tokens.
+     */
+    public static CommentWrite matchWrite(CommentSession session,
+            io.github.shivytyahoo.youglidetube.lite.core.Models
+                    .CommentItem item) {
+        if (session == null || item == null) {
+            return null;
+        }
+        if (item.commentId != null && !item.commentId.isEmpty()) {
+            for (CommentWrite write : session.writes) {
+                if (item.commentId.equals(write.commentId)) {
+                    return write;
+                }
+            }
+        }
+        String prefix = normText(item.text);
+        if (prefix.length() > 48) {
+            prefix = prefix.substring(0, 48);
+        }
+        CommentWrite fallback = null;
+        for (CommentWrite write : session.writes) {
+            String writeText = normText(write.textPrefix);
+            boolean textMatches = !prefix.isEmpty()
+                    && !writeText.isEmpty()
+                    && (writeText.equals(prefix)
+                    || prefix.startsWith(writeText)
+                    || writeText.startsWith(prefix));
+            boolean authorMatches = normAuthor(write.author)
+                    .equals(normAuthor(item.author));
+            boolean ownWrite = !write.deleteEndpointJson.isEmpty()
+                    || !write.updateCommentParams.isEmpty()
+                    || !write.updateReplyParams.isEmpty();
+            if (textMatches && (authorMatches
+                    || (item.isOwn && ownWrite))) {
+                if (ownWrite || !item.isOwn) {
+                    return write;
+                }
+                if (fallback == null) {
+                    fallback = write;
+                }
+            }
+        }
+        return fallback;
+    }
+
+    private static String normAuthor(String author) {
+        if (author == null) {
+            return "";
+        }
+        String value = author.trim().toLowerCase(java.util.Locale.US);
+        return value.startsWith("@") ? value.substring(1) : value;
+    }
+
+    private static String normText(String text) {
+        return text == null ? "" : text.trim().replaceAll("\\s+", " ");
+    }
 
     /**
      * Write tokens from the engagement toolbar surface payload.
@@ -1469,6 +1579,7 @@ public final class AccountExtras {
                     : props.optJSONObject("content");
             String text = clean(str(content, "content"));
             write.textPrefix = text.length() > 48 ? text.substring(0, 48) : text;
+            write.commentId = str(props, "commentId");
         }
         write.createReplyParams = findString(scope, "createReplyParams", 0);
         write.updateCommentParams = findString(scope, "updateCommentParams", 0);
@@ -1653,6 +1764,140 @@ public final class AccountExtras {
                 }
             }
         });
+    }
+
+    /**
+     * Supplies a fresh write token/endpoint for the same row after a
+     * stale-token refusal. Implementations re-fetch the owning
+     * session (video comments, replies thread, or post comments),
+     * match the same comment id, and answer its fresh token, or an
+     * error when the row is gone.
+     */
+    public interface TokenRefresher {
+        void refresh(InnerTube.Callback<String> cb);
+    }
+
+    /**
+     * performCommentAction with one stale-token refresh + retry:
+     * vote/delete endpoints minted when the sheet opened go stale
+     * while it sits open, and the first tap used to just fail.
+     */
+    public static void performCommentActionWithRefresh(
+            final Context context, final String endpointJson,
+            final TokenRefresher refresher,
+            final InnerTube.Callback<Boolean> cb) {
+        performCommentAction(context, endpointJson,
+                new InnerTube.Callback<Boolean>() {
+                    @Override
+                    public void onResult(Boolean ok) {
+                        cb.onResult(ok);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        if (refresher == null
+                                || !EngagementGuards
+                                        .isStaleWriteError(message)) {
+                            cb.onError(message);
+                            return;
+                        }
+                        Diagnostics.log("Comment action stale token, "
+                                + "refreshing once: " + message);
+                        refresher.refresh(
+                                new InnerTube.Callback<String>() {
+                                    @Override
+                                    public void onResult(String fresh) {
+                                        if (fresh == null
+                                                || fresh.isEmpty()) {
+                                            cb.onError(message);
+                                            return;
+                                        }
+                                        performCommentAction(context,
+                                                fresh, cb);
+                                    }
+
+                                    @Override
+                                    public void onError(String m) {
+                                        cb.onError(message);
+                                    }
+                                });
+                    }
+                });
+    }
+
+    /** replyComment with one stale-token refresh + retry. */
+    public static void replyCommentWithRefresh(Context context,
+            String createReplyParams, String text,
+            TokenRefresher refresher, InnerTube.Callback<Boolean> cb) {
+        commentWriteWithRefresh(context, "comment/create_comment_reply",
+                "createReplyParams", createReplyParams, "commentText",
+                text, "reply to comments", refresher, cb);
+    }
+
+    /** editComment with one stale-token refresh + retry. */
+    public static void editCommentWithRefresh(Context context,
+            String updateCommentParams, String text,
+            TokenRefresher refresher, InnerTube.Callback<Boolean> cb) {
+        commentWriteWithRefresh(context, "comment/update_comment",
+                "updateCommentParams", updateCommentParams, "commentText",
+                text, "edit comments", refresher, cb);
+    }
+
+    /** editReply with one stale-token refresh + retry. */
+    public static void editReplyWithRefresh(Context context,
+            String updateReplyParams, String text,
+            TokenRefresher refresher, InnerTube.Callback<Boolean> cb) {
+        commentWriteWithRefresh(context, "comment/update_comment_reply",
+                "updateReplyParams", updateReplyParams, "replyText",
+                text, "edit replies", refresher, cb);
+    }
+
+    private static void commentWriteWithRefresh(final Context context,
+            final String path, final String paramsField,
+            final String params, final String textField,
+            final String text, final String what,
+            final TokenRefresher refresher,
+            final InnerTube.Callback<Boolean> cb) {
+        commentWrite(context, path, paramsField, params, textField,
+                text, what, new InnerTube.Callback<Boolean>() {
+                    @Override
+                    public void onResult(Boolean ok) {
+                        cb.onResult(ok);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        if (refresher == null
+                                || !EngagementGuards
+                                        .isStaleWriteError(message)) {
+                            cb.onError(message);
+                            return;
+                        }
+                        Diagnostics.log("Comment write " + path
+                                + " stale token, refreshing once: "
+                                + message);
+                        refresher.refresh(
+                                new InnerTube.Callback<String>() {
+                                    @Override
+                                    public void onResult(String fresh) {
+                                        if (fresh == null
+                                                || fresh.isEmpty()) {
+                                            cb.onError(message);
+                                            return;
+                                        }
+                                        commentWrite(context, path,
+                                                paramsField, fresh,
+                                                textField, text, what,
+                                                cb);
+                                    }
+
+                                    @Override
+                                    public void onError(String m) {
+                                        cb.onError(message);
+                                    }
+                                });
+                    }
+                });
     }
 
     private static void commentWrite(final Context context, final String path,

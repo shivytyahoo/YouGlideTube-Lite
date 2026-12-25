@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/shivytyahoo/YouGlideTube-Lite/releases/tag/v0.0.2"><img src="https://img.shields.io/badge/version-0.0.2%20Stable-blue?style=flat-square" alt="Version 0.0.2 Stable"></a>
-  <img src="https://img.shields.io/badge/APK-~1.2%20MB-brightgreen?style=flat-square" alt="APK about 1.2 MB">
+  <img src="https://img.shields.io/badge/APK-~1.3%20MB-brightgreen?style=flat-square" alt="APK about 1.3 MB">
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?style=flat-square" alt="Android 8.0+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0"></a>
 </p>
@@ -29,7 +29,7 @@ search, networking (`HttpURLConnection`), JSON (`org.json`),
 thumbnails, the InnerTube client, the DASH ladder, the downloader,
 the MP4 muxer, sign-in — is hand-written from scratch.
 
-The result is an APK of about **1.2 MB** that stays butter-smooth on
+The result is an APK of about **1.3 MB** that stays butter-smooth on
 low-end phones and Android TVs, including devices with under 1 GB of
 RAM and 2 GB-RAM TVs.
 
@@ -52,7 +52,7 @@ every frame matters.
 Lite answers a simple question: **how light can a complete YouTube
 client be if every line is written by hand for size and speed?**
 
-- **Tiny install** — about 1.2 MB instead of about 17 MB.
+- **Tiny install** — about 1.3 MB instead of about 17 MB.
 - **Light on RAM** — designed to stay smooth under 1 GB of RAM;
   capped thumbnail cache, one shared player, no framework overhead.
 - **Fast on weak hardware** — code-drawn Material 3-style interface
@@ -65,7 +65,7 @@ client be if every line is written by hand for size and speed?**
 
 | | YouGlideTube Lite | YouGlideTube (main) |
 |---|---|---|
-| APK size | **~1.2 MB** | ~17 MB |
+| APK size | **~1.3 MB** | ~17 MB |
 | Language / UI | Plain Java + Android Views, hand-written | Kotlin + Jetpack Compose / Material 3 |
 | Libraries | Media3 ExoPlayer core + DASH + HLS only | Compose, Hilt, Room, Coil, Ktor/OkHttp, Paging, WorkManager and more |
 | Networking / JSON | `HttpURLConnection` + `org.json` (built into Android) | Ktor / OkHttp + serialization |
@@ -81,7 +81,7 @@ your device has room to spare. Both install side by side.
 
 ## Qualities — why it feels fast and light
 
-- **~1.2 MB APK** — installs in seconds, fits phones that are nearly
+- **~1.3 MB APK** — installs in seconds, fits phones that are nearly
   full, updates download fast even on slow data.
 - **Smooth under 1 GB RAM** — one shared player for Watch, miniplayer
   and PiP, capped thumbnail cache, no framework overhead, code-drawn
@@ -131,7 +131,7 @@ every line hand-written:
   aspect ratio) / Stretch / 2x, on phone and TV, animated
 - Gestures: double-tap seek, volume/brightness swipes, pinch zoom
   with pan, long-press 2x speed
-- Playback speed 0.25x–2x
+- Playback speed 0.25x–2x, plus your own speed presets up to 4x
 - Subtitles/CC with remembered language; dubbed audio tracks with
   remembered choice
 - Chapters list with seek; transcript panel, tap a line to seek
@@ -144,7 +144,8 @@ every line hand-written:
 - Live streams: low-latency playback, LIVE badge, DVR seek, live
   chat read/send
 - Upcoming/premiere countdown
-- SponsorBlock auto-skip, DeArrow titles/thumbnails,
+- SponsorBlock auto-skip with category choices, segment submit and
+  voting, DeArrow titles/thumbnails,
   Return YouTube Dislike counts
 - Share at timestamp, tappable description timestamps and hashtags
 - "Made with AI" label, AI content filter, Auto-dubbed label
@@ -157,14 +158,16 @@ every line hand-written:
 - Signed-in server home feed (signed-in means server feed only)
 - Home topic chips: All, Music, News, Sports, Gaming and more
 - Explore page with trending/news/live/gaming/sports shelves
-- Subscriptions feed with channel quick-access row,
-  Shorts shelf, refresh status
+- Subscriptions feed with channel quick-access row, manage and
+  sort channels, Shorts shelf, refresh status
+- Optional muted feed previews on the focused/top card
 - Search with filters (type, duration, upload date, sort),
   suggestions and persistent search history
 - Channel pages: Videos / Shorts / Playlists / Posts / About tabs,
   Latest/Popular sort, subscribe with bell state
 - Community posts: text, image and poll posts
-- Playlists and mixes/radio playback
+- Playlists and mixes/radio playback; create account playlists,
+  set privacy, reorder and remove videos
 - Continue-watching progress with resume position
 
 ### Shorts
@@ -207,19 +210,31 @@ every line hand-written:
   the same byte, instant cancel from app or notification, retry,
   delete
 - Clip download (start/end segment only)
+- Multi-audio downloads in one MP4, subtitle .srt file beside the
+  video, and per-channel auto-download of new uploads
 - Your choice of download folder, offline playback inside the app
 - Local media player for videos/music already on the device
 
 ### Music
-- Music search and shelves, Explore music home
-- Music player with cover art, queue, audio-quality setting
-- Lyrics with matching for the right song and language
-- ListenBrainz scrobbling
+- Real YouTube Music home, Explore, Charts, New releases and Moods
+  shelves, artist pages, album and playlist pages
+- Music player with animated cover art, queue and audio-quality
+  setting
+- Song recognition from the microphone
+- Lock-screen player with artwork, controls and synced lyrics
+- Lyrics with matching for the right song and language,
+  romanisation and share cards
+- ListenBrainz and Last.fm scrobbling (Last.fm uses your own
+  API key and secret from last.fm/api)
 
 ### Settings and system
 - Settings: grouped cards, icons, search
-- Appearance themes, language/region, content settings, playback
-  and buffer settings, notification settings, privacy controls
+- Appearance themes with a custom theme editor, system fonts,
+  navigation order, global theme background, language/region,
+  content settings, playback and buffer settings, speed presets,
+  HTTP/SOCKS proxy for app requests and downloads (playback
+  streams stay direct),
+  notification settings, privacy controls
 - Backup/restore of settings to one file (never credentials)
 - Person profiles with PIN gate, wellbeing watch-time stats,
   battery saver
@@ -228,7 +243,8 @@ every line hand-written:
 - Diagnostics with one-tap Save to a file and Share
 - Home-screen widgets (now playing, recent)
 - Android Auto browse and search
-- Cast / DLNA to TV
+- Cast / DLNA to TV with remote controls (play/pause, seek,
+  volume, mute, stop)
 - Crash recovery and safe startup
 
 ### Android TV
@@ -250,6 +266,11 @@ every line hand-written:
   them and the app says so plainly instead of faking it.
 - Like/subscribe initial state is kept locally, because the server
   offers no read API for it.
+- Chromecast is not included: the Cast SDK does not fit Lite's
+  size budget, so casting uses DLNA, which most smart TVs support.
+- Song recognition needs microphone permission and a network match;
+  quiet or obscure audio may return no match.
+- Last.fm needs your own API key and secret; none is bundled.
 
 ## Install
 

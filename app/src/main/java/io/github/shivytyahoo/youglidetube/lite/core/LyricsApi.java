@@ -53,10 +53,22 @@ public final class LyricsApi {
     public static final class Line {
         public long timeMs;
         public String text = "";
+        private String romanised;
 
         public Line(long timeMs, String text) {
             this.timeMs = timeMs;
             this.text = text == null ? "" : text;
+        }
+
+        /** Line as shown: original, or romanised when asked. */
+        public String displayText(boolean romanise) {
+            if (!romanise) {
+                return text;
+            }
+            if (romanised == null) {
+                romanised = romanise(text);
+            }
+            return romanised;
         }
     }
 
@@ -606,6 +618,322 @@ public final class LyricsApi {
             cleaned = cleaned.substring(0, cleaned.length() - 9).trim();
         }
         return cleaned.replaceAll("\\s+", " ").trim();
+    }
+
+
+    // -------------------------------------------------------- romanisation
+
+    /**
+     * Romanises Devanagari (Hindi/Marathi/Nepali lyrics), Cyrillic
+     * and Greek text to Latin, hand-written: matras, halant, nukta
+     * and anusvara are handled, and the word-final inherent "a" is
+     * dropped the way Hindi is actually sung (राम -> raam). Latin
+     * text passes through untouched, so mixed lines stay readable.
+     * This is a reading aid, not a scholarly transliteration.
+     */
+    public static String romanise(String text) {
+        if (text == null || text.isEmpty()) {
+            return text == null ? "" : text;
+        }
+        StringBuilder out = new StringBuilder(text.length() * 2);
+        int i = 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (c >= 0x0900 && c <= 0x097F) {
+                // One Devanagari word at a time (schwa rule needs it).
+                int end = i;
+                while (end < text.length()
+                        && text.charAt(end) >= 0x0900
+                        && text.charAt(end) <= 0x097F) {
+                    end++;
+                }
+                out.append(romaniseDevanagari(text.substring(i, end)));
+                i = end;
+            } else if (c >= 0x0400 && c <= 0x04FF) {
+                out.append(cyrillic(c));
+                i++;
+            } else if (c >= 0x0370 && c <= 0x03FF) {
+                out.append(greek(c));
+                i++;
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    /** True when the text carries a script romanisation can help. */
+    public static boolean canRomanise(String text) {
+        if (text == null) {
+            return false;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if ((c >= 0x0900 && c <= 0x097F)
+                    || (c >= 0x0400 && c <= 0x04FF)
+                    || (c >= 0x0370 && c <= 0x03FF)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String romaniseDevanagari(String word) {
+        StringBuilder out = new StringBuilder();
+        boolean hasVowel = false;
+        int i = 0;
+        while (i < word.length()) {
+            char c = word.charAt(i);
+            String vowel = devanagariVowel(c);
+            if (vowel != null) {
+                out.append(vowel);
+                hasVowel = true;
+                i++;
+                i = appendDevanagariSigns(word, i, out);
+                continue;
+            }
+            String consonant = devanagariConsonant(c);
+            if (consonant != null) {
+                // ज्ञ is sung "gy", not "jny" (ज्ञानी -> gyaanee).
+                if (c == 'ज' && i + 2 < word.length()
+                        && word.charAt(i + 1) == '्'
+                        && word.charAt(i + 2) == 'ञ') {
+                    consonant = "gy";
+                    i += 2;
+                }
+                i++;
+                // Nukta changes the consonant (क़ q, ज़ z, ड़ r…).
+                if (i < word.length() && word.charAt(i) == '़') {
+                    String nukta = nuktaForm(c);
+                    if (nukta != null) {
+                        consonant = nukta;
+                    }
+                    i++;
+                }
+                out.append(consonant);
+                if (i < word.length() && word.charAt(i) == '्') {
+                    i++; // halant: no inherent vowel
+                    continue;
+                }
+                String matra = i < word.length()
+                        ? devanagariMatra(word.charAt(i)) : null;
+                if (matra != null) {
+                    out.append(matra);
+                    hasVowel = true;
+                    i++;
+                } else if (i < word.length() || !hasVowel) {
+                    // Inherent "a", dropped word-finally once the
+                    // word already carries a vowel (kamal, raam).
+                    out.append('a');
+                    hasVowel = true;
+                }
+                i = appendDevanagariSigns(word, i, out);
+                continue;
+            }
+            if (c >= '०' && c <= '९') {
+                out.append((char) ('0' + (c - '०')));
+            } else if (c == 'ॐ') {
+                out.append("om");
+                hasVowel = true;
+            }
+            // Stray matras/signs with no base are dropped, not shown.
+            i++;
+        }
+        return out.toString();
+    }
+
+    /** Anusvara/chandrabindu/visarga after a syllable. */
+    private static int appendDevanagariSigns(String word, int i,
+                                             StringBuilder out) {
+        while (i < word.length()) {
+            char c = word.charAt(i);
+            if (c == 'ं' || c == 'ँ') {
+                out.append('n');
+                i++;
+            } else if (c == 'ः') {
+                out.append('h');
+                i++;
+            } else {
+                break;
+            }
+        }
+        return i;
+    }
+
+    private static String devanagariVowel(char c) {
+        switch (c) {
+            case 'अ': return "a";
+            case 'आ': return "aa";
+            case 'इ': return "i";
+            case 'ई': return "ee";
+            case 'उ': return "u";
+            case 'ऊ': return "oo";
+            case 'ऋ': return "ri";
+            case 'ए': return "e";
+            case 'ऐ': return "ai";
+            case 'ओ': return "o";
+            case 'औ': return "au";
+            case 'ऑ': return "o";
+            case 'ऍ': return "e";
+            default: return null;
+        }
+    }
+
+    private static String devanagariMatra(char c) {
+        switch (c) {
+            case 'ा': return "aa";
+            case 'ि': return "i";
+            case 'ी': return "ee";
+            case 'ु': return "u";
+            case 'ू': return "oo";
+            case 'ृ': return "ri";
+            case 'े': return "e";
+            case 'ै': return "ai";
+            case 'ो': return "o";
+            case 'ौ': return "au";
+            case 'ॉ': return "o";
+            case 'ॅ': return "e";
+            case 'ॆ': return "e";
+            case 'ॊ': return "o";
+            default: return null;
+        }
+    }
+
+    /** Consonant without its inherent vowel. */
+    private static String devanagariConsonant(char c) {
+        switch (c) {
+            case 'क': return "k";
+            case 'ख': return "kh";
+            case 'ग': return "g";
+            case 'घ': return "gh";
+            case 'ङ': return "ng";
+            case 'च': return "ch";
+            case 'छ': return "chh";
+            case 'ज': return "j";
+            case 'झ': return "jh";
+            case 'ञ': return "ny";
+            case 'ट': return "t";
+            case 'ठ': return "th";
+            case 'ड': return "d";
+            case 'ढ': return "dh";
+            case 'ण': return "n";
+            case 'त': return "t";
+            case 'थ': return "th";
+            case 'द': return "d";
+            case 'ध': return "dh";
+            case 'न': return "n";
+            case 'प': return "p";
+            case 'फ': return "ph";
+            case 'ब': return "b";
+            case 'भ': return "bh";
+            case 'म': return "m";
+            case 'य': return "y";
+            case 'र': return "r";
+            case 'ल': return "l";
+            case 'व': return "v";
+            case 'श': return "sh";
+            case 'ष': return "sh";
+            case 'स': return "s";
+            case 'ह': return "h";
+            case 'ळ': return "l";
+            default: return null;
+        }
+    }
+
+    private static String nuktaForm(char c) {
+        switch (c) {
+            case 'क': return "q";
+            case 'ख': return "kh";
+            case 'ग': return "gh";
+            case 'ज': return "z";
+            case 'ड': return "r";
+            case 'ढ': return "rh";
+            case 'फ': return "f";
+            case 'य': return "y";
+            default: return null;
+        }
+    }
+
+    private static String cyrillic(char c) {
+        switch (Character.toLowerCase(c)) {
+            case 'а': return matchCase(c, "a");
+            case 'б': return matchCase(c, "b");
+            case 'в': return matchCase(c, "v");
+            case 'г': return matchCase(c, "g");
+            case 'д': return matchCase(c, "d");
+            case 'е': return matchCase(c, "e");
+            case 'ё': return matchCase(c, "yo");
+            case 'ж': return matchCase(c, "zh");
+            case 'з': return matchCase(c, "z");
+            case 'и': return matchCase(c, "i");
+            case 'й': return matchCase(c, "y");
+            case 'к': return matchCase(c, "k");
+            case 'л': return matchCase(c, "l");
+            case 'м': return matchCase(c, "m");
+            case 'н': return matchCase(c, "n");
+            case 'о': return matchCase(c, "o");
+            case 'п': return matchCase(c, "p");
+            case 'р': return matchCase(c, "r");
+            case 'с': return matchCase(c, "s");
+            case 'т': return matchCase(c, "t");
+            case 'у': return matchCase(c, "u");
+            case 'ф': return matchCase(c, "f");
+            case 'х': return matchCase(c, "kh");
+            case 'ц': return matchCase(c, "ts");
+            case 'ч': return matchCase(c, "ch");
+            case 'ш': return matchCase(c, "sh");
+            case 'щ': return matchCase(c, "shch");
+            case 'ъ': return "";
+            case 'ы': return matchCase(c, "y");
+            case 'ь': return "";
+            case 'э': return matchCase(c, "e");
+            case 'ю': return matchCase(c, "yu");
+            case 'я': return matchCase(c, "ya");
+            case 'і': return matchCase(c, "i");
+            case 'ї': return matchCase(c, "yi");
+            case 'є': return matchCase(c, "ye");
+            case 'ґ': return matchCase(c, "g");
+            default: return String.valueOf(c);
+        }
+    }
+
+    private static String greek(char c) {
+        switch (Character.toLowerCase(c)) {
+            case 'α': case 'ά': return matchCase(c, "a");
+            case 'β': return matchCase(c, "v");
+            case 'γ': return matchCase(c, "g");
+            case 'δ': return matchCase(c, "d");
+            case 'ε': case 'έ': return matchCase(c, "e");
+            case 'ζ': return matchCase(c, "z");
+            case 'η': case 'ή': return matchCase(c, "i");
+            case 'θ': return matchCase(c, "th");
+            case 'ι': case 'ί': case 'ϊ': return matchCase(c, "i");
+            case 'κ': return matchCase(c, "k");
+            case 'λ': return matchCase(c, "l");
+            case 'μ': return matchCase(c, "m");
+            case 'ν': return matchCase(c, "n");
+            case 'ξ': return matchCase(c, "x");
+            case 'ο': case 'ό': return matchCase(c, "o");
+            case 'π': return matchCase(c, "p");
+            case 'ρ': return matchCase(c, "r");
+            case 'σ': case 'ς': return matchCase(c, "s");
+            case 'τ': return matchCase(c, "t");
+            case 'υ': case 'ύ': case 'ϋ': return matchCase(c, "y");
+            case 'φ': return matchCase(c, "f");
+            case 'χ': return matchCase(c, "ch");
+            case 'ψ': return matchCase(c, "ps");
+            case 'ω': case 'ώ': return matchCase(c, "o");
+            default: return String.valueOf(c);
+        }
+    }
+
+    private static String matchCase(char original, String latin) {
+        if (Character.isUpperCase(original) && !latin.isEmpty()) {
+            return Character.toUpperCase(latin.charAt(0))
+                    + latin.substring(1);
+        }
+        return latin;
     }
 
     // ------------------------------------------------------------------- misc

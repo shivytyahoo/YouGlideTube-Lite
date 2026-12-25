@@ -3,6 +3,7 @@ package io.github.shivytyahoo.youglidetube.lite.ui;
 import android.content.Context;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AbsListView;
@@ -139,6 +140,8 @@ public final class VideoGridAdapter extends BaseAdapter {
 
     private static final class Holder {
         ImageView thumb;
+        TextureView preview;
+        String boundId = "";
         TextView duration;
         TextView title;
         TextView meta;
@@ -189,6 +192,12 @@ public final class VideoGridAdapter extends BaseAdapter {
             return convertView;
         }
         VideoItem item = items.get(position);
+        // A recycled card must never keep another video's preview
+        // surface visible; FeedPreview re-shows it when it starts.
+        if (!item.id.equals(holder.boundId)) {
+            holder.boundId = item.id;
+            holder.preview.setVisibility(View.GONE);
+        }
         int thumbWidth = parent.getWidth() > 0
                 ? Math.max(Ui.dp(context, 240), parent.getWidth() / (tv ? 4 : 1))
                 : Ui.dp(context, 360);
@@ -289,6 +298,15 @@ public final class VideoGridAdapter extends BaseAdapter {
         Ui.clipRounded(thumb, Ui.RADIUS_CARD);
         thumbFrame.addView(thumb, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Feed-preview surface over the thumbnail, hidden until
+        // FeedPreview actually starts on this card.
+        TextureView preview = new TextureView(context);
+        preview.setVisibility(View.GONE);
+        preview.setFocusable(false);
+        preview.setClickable(false);
+        Ui.clipRounded(preview, Ui.RADIUS_CARD);
+        thumbFrame.addView(preview, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         TextView duration = Ui.text(context, "", 12, Ui.TEXT, true);
         duration.setBackground(Ui.rounded(context, 0xD9000000, Ui.RADIUS_S));
         int dPad = Ui.dp(context, 4);
@@ -377,6 +395,7 @@ public final class VideoGridAdapter extends BaseAdapter {
 
         Holder holder = new Holder();
         holder.thumb = thumb;
+        holder.preview = preview;
         holder.duration = duration;
         holder.title = title;
         holder.meta = meta;
@@ -386,6 +405,28 @@ public final class VideoGridAdapter extends BaseAdapter {
         holder.aiBadge = aiBadge;
         card.setTag(holder);
         return card;
+    }
+
+    /**
+     * Preview surface of the visible card at {@code position}, or
+     * null when that card is off-screen/recycled to another video.
+     */
+    public TextureView previewSurface(AbsListView parent, int position) {
+        if (parent == null || position < 0) {
+            return null;
+        }
+        int childIndex = position - parent.getFirstVisiblePosition();
+        if (childIndex < 0 || childIndex >= parent.getChildCount()) {
+            return null;
+        }
+        View child = parent.getChildAt(childIndex);
+        if (child == null || !(child.getTag() instanceof Holder)) {
+            return null;
+        }
+        Holder holder = (Holder) child.getTag();
+        VideoItem item = getItem(position);
+        return item != null && item.id.equals(holder.boundId)
+                ? holder.preview : null;
     }
 
     private static int durationSeconds(VideoItem item) {

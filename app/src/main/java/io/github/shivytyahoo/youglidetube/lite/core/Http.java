@@ -4,11 +4,18 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
-/** Minimal HTTP on HttpURLConnection; no networking library is bundled. */
+/**
+ * Minimal HTTP on HttpURLConnection; no networking library is bundled.
+ * Every connection goes through the user's proxy when one is enabled
+ * and fully addressed in Settings (HTTP or SOCKS); otherwise direct.
+ * Code elsewhere that opens its own HttpURLConnection is not covered
+ * by this class and must pass Settings.proxy() itself.
+ */
 public final class Http {
 
     private static final int MAX_BODY = 24 * 1024 * 1024;
@@ -16,9 +23,17 @@ public final class Http {
     private Http() {
     }
 
+    /** Open through the Settings proxy when configured, else direct. */
+    private static HttpURLConnection open(String url) throws IOException {
+        Proxy proxy = Settings.proxy();
+        URL target = new URL(url);
+        return (HttpURLConnection) (proxy == Proxy.NO_PROXY
+                ? target.openConnection() : target.openConnection(proxy));
+    }
+
     public static String postJson(String url, String body, Map<String, String> headers)
             throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection conn = open(url);
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(30000);
         conn.setRequestMethod("POST");
@@ -99,7 +114,7 @@ public final class Http {
 
     private static String postFormInternal(String url, Map<String, String> form,
                                            boolean allowError) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection conn = open(url);
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(30000);
         conn.setRequestMethod("POST");
@@ -132,7 +147,7 @@ public final class Http {
     }
 
     public static byte[] getBytes(String url, String userAgent) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection conn = open(url);
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(30000);
         conn.setInstanceFollowRedirects(true);

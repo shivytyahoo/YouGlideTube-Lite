@@ -71,6 +71,10 @@ public final class Mp4Muxer {
         long editMediaTime;       // elst media_time (the ctts shift)
         long mediaDuration;       // mdhd duration, timescale units
         long segmentDurationMs;   // tkhd/elst duration, movie timescale
+        String language = "";   // ISO 639 code for mdhd, "" = und
+        String label = "";      // handler name, e.g. "Hindi"
+        boolean alternate;      // one of several audio tracks
+        boolean primary = true; // first audio track starts enabled
         // Filled by interleave():
         List<Integer> chunkStarts = new ArrayList<Integer>();
         List<Integer> chunkSizes = new ArrayList<Integer>();
@@ -102,45 +106,90 @@ public final class Mp4Muxer {
 
     public static boolean mux(File videoFile, File audioFile, File output,
                               CancelCheck cancelCheck) {
+        List<File> audios = new ArrayList<File>();
+        audios.add(audioFile);
+        return mux(videoFile, audios, null, null, output, cancelCheck);
+    }
+
+    /**
+     * Multi-audio mux (parity #59): one video track plus every audio
+     * file as its own track in one MP4, alternate-grouped with mdhd
+     * languages so players offer Hindi/English/... in their audio
+     * menu. The first audio is the enabled primary; the rest start
+     * disabled-in-movie so naive players never mix two languages.
+     * languages/labels may be null or shorter than audioFiles.
+     * Single-audio calls keep the exact old path, platform muxer
+     * included.
+     */
+    public static boolean mux(File videoFile, List<File> audioFiles,
+                              List<String> languages, List<String> labels,
+                              File output, CancelCheck cancelCheck) {
         activeCancel = cancelCheck;
         progressPercent = 0;
         lastError = "";
         Track video = new Track();
-        Track audio = new Track();
+        List<Track> audios = new ArrayList<Track>();
         video.extractor = new MediaExtractor();
-        audio.extractor = new MediaExtractor();
         try {
+            if (audioFiles == null || audioFiles.isEmpty()) {
+                lastError = "no audio track in downloaded files";
+                return false;
+            }
             video.sourceFile = videoFile;
-            audio.sourceFile = audioFile;
             video.extractor.setDataSource(videoFile.getAbsolutePath());
-            audio.extractor.setDataSource(audioFile.getAbsolutePath());
             int vIndex = select(video.extractor, "video/");
-            int aIndex = select(audio.extractor, "audio/");
-            if (vIndex < 0 || aIndex < 0) {
-                lastError = "no video/audio track in downloaded files";
+            if (vIndex < 0) {
+                lastError = "no video track in downloaded files";
                 return false;
             }
             video.format = video.extractor.getTrackFormat(vIndex);
-            audio.format = audio.extractor.getTrackFormat(aIndex);
             video.mime = video.format.getString(MediaFormat.KEY_MIME);
-            audio.mime = audio.format.getString(MediaFormat.KEY_MIME);
             if (videoEntryType(video) == null) {
                 // Never mislabel an unknown codec: a wrong sample entry
                 // makes players show black video with only audio.
                 lastError = "unsupported video codec " + video.mime;
                 return false;
             }
-            if (!isAac(audio) && !isOpus(audio)) {
-                lastError = "unsupported audio codec " + audio.mime;
-                return false;
+            for (int i = 0; i < audioFiles.size(); i++) {
+                Track audio = new Track();
+                audio.extractor = new MediaExtractor();
+                audio.sourceFile = audioFiles.get(i);
+                audio.alternate = audioFiles.size() > 1;
+                audio.primary = i == 0;
+                if (languages != null && i < languages.size()
+                        && languages.get(i) != null) {
+                    audio.language = languages.get(i);
+                }
+                if (labels != null && i < labels.size()
+                        && labels.get(i) != null) {
+                    audio.label = labels.get(i);
+                }
+                audios.add(audio);
+                audio.extractor.setDataSource(
+                        audio.sourceFile.getAbsolutePath());
+                int aIndex = select(audio.extractor, "audio/");
+                if (aIndex < 0) {
+                    lastError = "no audio track in downloaded file "
+                            + (i + 1);
+                    return false;
+                }
+                audio.format = audio.extractor.getTrackFormat(aIndex);
+                audio.mime = audio.format.getString(MediaFormat.KEY_MIME);
+                if (!isAac(audio) && !isOpus(audio)) {
+                    lastError = "unsupported audio codec " + audio.mime;
+                    return false;
+                }
+                audio.extractor.selectTrack(aIndex);
             }
+            Track audio = audios.get(0);
             String entry = videoEntryType(video);
-            if (("avc1".equals(entry) || "hvc1".equals(entry))
+            if (audios.size() == 1
+                    && ("avc1".equals(entry) || "hvc1".equals(entry))
                     && isAac(audio)) {
                 // LinkGrab's device-proven HW path. The extractors
                 // opened above are released in finally; the platform
                 // muxer opens its own.
-                if (platformMux(videoFile, audioFile, output)) {
+                if (platformMux(videoFile, audioFiles.get(0), output)) {
                     progressPercent = 100;
                     return output.length() > 0;
                 }
@@ -148,24 +197,30 @@ public final class Mp4Muxer {
                 // Fall through to the hand-written muxer.
             }
             video.extractor.selectTrack(vIndex);
-            audio.extractor.selectTrack(aIndex);
             collect(video);
-            collect(audio);
-            if (video.samples.isEmpty() || audio.samples.isEmpty()) {
-                lastError = "no samples in downloaded "
-                        + (video.samples.isEmpty() ? "video" : "audio")
-                        + " file";
+            if (video.samples.isEmpty()) {
+                lastError = "no samples in downloaded video file";
                 return false;
             }
-            audio.timescale = intOr(audio.format,
-                    MediaFormat.KEY_SAMPLE_RATE, 48000);
-            if (audio.timescale <= 0) {
-                audio.timescale = 48000;
+            for (Track track : audios) {
+                collect(track);
+                if (track.samples.isEmpty()) {
+                    lastError = "no samples in downloaded audio file";
+                    return false;
+                }
+                track.timescale = intOr(track.format,
+                        MediaFormat.KEY_SAMPLE_RATE, 48000);
+                if (track.timescale <= 0) {
+                    track.timescale = 48000;
+                }
             }
-            prepareTiming(video, audio);
+            prepareTiming(video, audios);
 
             // Interleave samples by timestamp into chunks.
-            List<Object[]> order = interleave(video, audio);
+            List<Track> allTracks = new ArrayList<Track>();
+            allTracks.add(video);
+            allTracks.addAll(audios);
+            List<Object[]> order = interleave(allTracks);
             byte[] ftyp = ftyp(video);
             // moov size depends on chunk offsets; compute with placeholder
             // offsets first (co64 entries have a fixed size, so the moov
@@ -176,11 +231,11 @@ public final class Mp4Muxer {
             // grows moov by 4 bytes per chunk and shifts every chunk
             // offset. Rebuild until moov length stops changing, so the
             // offsets written are the offsets the data actually gets.
-            byte[] moov = moov(video, audio);
+            byte[] moov = moov(video, audios);
             for (int pass = 0; pass < 6; pass++) {
                 long dataStart = ftyp.length + moov.length + mdatHeader;
                 assignOffsets(order, dataStart);
-                byte[] rebuilt = moov(video, audio);
+                byte[] rebuilt = moov(video, audios);
                 if (rebuilt.length == moov.length) {
                     moov = rebuilt;
                     break;
@@ -206,7 +261,7 @@ public final class Mp4Muxer {
                 data.writeBytes("mdat");
                 data.writeLong(mdatSize);
                 data.flush();
-                writeSamples(out, video, audio, order, videoFile, audioFile);
+                writeSamples(out, order);
             } finally {
                 out.close();
             }
@@ -224,7 +279,11 @@ public final class Mp4Muxer {
         } finally {
             activeCancel = null;
             video.extractor.release();
-            audio.extractor.release();
+            for (Track track : audios) {
+                if (track.extractor != null) {
+                    track.extractor.release();
+                }
+            }
         }
     }
 
@@ -322,10 +381,15 @@ public final class Mp4Muxer {
         }
     }
 
-    private static void prepareTiming(Track video, Track audio) {
-        long originUs = Math.min(minPtsUs(video), minPtsUs(audio));
+    private static void prepareTiming(Track video, List<Track> audios) {
+        long originUs = minPtsUs(video);
+        for (Track audio : audios) {
+            originUs = Math.min(originUs, minPtsUs(audio));
+        }
         prepareTrackTiming(video, originUs);
-        prepareTrackTiming(audio, originUs);
+        for (Track audio : audios) {
+            prepareTrackTiming(audio, originUs);
+        }
     }
 
     private static long minPtsUs(Track track) {
@@ -435,9 +499,8 @@ public final class Mp4Muxer {
         return sorted[sorted.length / 2];
     }
 
-    private static void writeSamples(OutputStream out, Track video,
-                                     Track audio, List<Object[]> order,
-                                     File videoFile, File audioFile)
+    private static void writeSamples(OutputStream out,
+                                     List<Object[]> order)
             throws Exception {
         // Each track's samples are requested in decode order, which is
         // the order the interleaved sequence visits them, so a forward
@@ -447,30 +510,34 @@ public final class Mp4Muxer {
             Sample it = (Sample) item[1];
             maxSample = Math.max(maxSample, it.offsetInSample + it.size);
         }
-        ByteBuffer buffer = ByteBuffer.allocate(maxSample);
-        MediaExtractor vEx = new MediaExtractor();
-        MediaExtractor aEx = new MediaExtractor();
+        java.util.Map<Track, MediaExtractor> extractors =
+                new java.util.IdentityHashMap<Track, MediaExtractor>();
+        java.util.Map<Track, Integer> loaded =
+                new java.util.IdentityHashMap<Track, Integer>();
+        java.util.Map<Track, ByteBuffer> buffers =
+                new java.util.IdentityHashMap<Track, ByteBuffer>();
         try {
-            vEx.setDataSource(videoFile.getAbsolutePath());
-            aEx.setDataSource(audioFile.getAbsolutePath());
-            vEx.selectTrack(select(vEx, "video/"));
-            aEx.selectTrack(select(aEx, "audio/"));
             int done = 0;
-            int vSource = -1;
-            int aSource = -1;
-            int vSize = 0;
-            int aSize = 0;
-            ByteBuffer aBuffer = ByteBuffer.allocate(maxSample);
             for (Object[] item : order) {
                 checkCancelled();
                 progressPercent = (int) (done * 100L / order.size());
                 done++;
-                boolean isVideo = item[0] == video;
-                MediaExtractor ex = isVideo ? vEx : aEx;
+                Track track = (Track) item[0];
                 Sample sample = (Sample) item[1];
-                ByteBuffer buf = isVideo ? buffer : aBuffer;
-                int loaded = isVideo ? vSource : aSource;
-                if (loaded != sample.sourceIndex) {
+                MediaExtractor ex = extractors.get(track);
+                if (ex == null) {
+                    ex = new MediaExtractor();
+                    ex.setDataSource(track.sourceFile.getAbsolutePath());
+                    ex.selectTrack(select(ex,
+                            track.mime != null
+                                    && track.mime.startsWith("video/")
+                                    ? "video/" : "audio/"));
+                    extractors.put(track, ex);
+                    loaded.put(track, -1);
+                    buffers.put(track, ByteBuffer.allocate(maxSample));
+                }
+                ByteBuffer buf = buffers.get(track);
+                if (loaded.get(track) != sample.sourceIndex) {
                     buf.clear();
                     int size = ex.readSampleData(buf, 0);
                     if (size < sample.offsetInSample + sample.size) {
@@ -479,39 +546,45 @@ public final class Mp4Muxer {
                                         + " < " + (sample.offsetInSample
                                         + sample.size));
                     }
-                    if (isVideo) {
-                        vSource = sample.sourceIndex;
-                        vSize = size;
-                    } else {
-                        aSource = sample.sourceIndex;
-                        aSize = size;
-                    }
+                    loaded.put(track, sample.sourceIndex);
                     ex.advance();
                 }
                 out.write(buf.array(), sample.offsetInSample, sample.size);
             }
         } finally {
-            vEx.release();
-            aEx.release();
+            for (MediaExtractor ex : extractors.values()) {
+                ex.release();
+            }
         }
     }
 
-    private static List<Object[]> interleave(Track video, Track audio) {
+    private static List<Object[]> interleave(List<Track> tracks) {
         // Chunk blocks: up to SAMPLES_PER_CHUNK samples of one track stay
         // contiguous in the file (MP4 chunk requirement), blocks
         // alternate by timestamp. The real chunk sizes are recorded:
         // the final chunk of a track is usually smaller, and stsc must
         // say so or strict parsers report a wrong sample count.
         List<Object[]> order = new ArrayList<Object[]>();
-        int v = 0;
-        int a = 0;
-        while (v < video.samples.size() || a < audio.samples.size()) {
-            long vPts = v < video.samples.size()
-                    ? video.samples.get(v).ptsUs : Long.MAX_VALUE;
-            long aPts = a < audio.samples.size()
-                    ? audio.samples.get(a).ptsUs : Long.MAX_VALUE;
-            Track track = vPts <= aPts ? video : audio;
-            int start = track == video ? v : a;
+        int[] next = new int[tracks.size()];
+        while (true) {
+            Track track = null;
+            int trackIndex = -1;
+            long bestPts = Long.MAX_VALUE;
+            for (int i = 0; i < tracks.size(); i++) {
+                Track candidate = tracks.get(i);
+                if (next[i] < candidate.samples.size()) {
+                    long pts = candidate.samples.get(next[i]).ptsUs;
+                    if (pts < bestPts) {
+                        bestPts = pts;
+                        track = candidate;
+                        trackIndex = i;
+                    }
+                }
+            }
+            if (track == null) {
+                break;
+            }
+            int start = next[trackIndex];
             // ~0.5 s chunks: fine interleaving like MediaMuxer output,
             // so HW demuxers never wait on a 1 s chunk of one track.
             long startPts = track.samples.get(start).ptsUs;
@@ -527,11 +600,7 @@ public final class Mp4Muxer {
             for (int i = 0; i < take; i++) {
                 order.add(new Object[]{track, track.samples.get(start + i)});
             }
-            if (track == video) {
-                v += take;
-            } else {
-                a += take;
-            }
+            next[trackIndex] += take;
         }
         return order;
     }
@@ -600,17 +669,23 @@ public final class Mp4Muxer {
         return track.mime != null && track.mime.contains("opus");
     }
 
-    private static byte[] moov(Track video, Track audio) throws Exception {
+    private static byte[] moov(Track video, List<Track> audios)
+            throws Exception {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
-        long durationMs = Math.max(video.segmentDurationMs,
-                audio.segmentDurationMs);
-        body.write(mvhd(durationMs));
+        long durationMs = video.segmentDurationMs;
+        for (Track audio : audios) {
+            durationMs = Math.max(durationMs, audio.segmentDurationMs);
+        }
+        body.write(mvhd(durationMs, audios.size() + 2));
         body.write(trak(video, 1, true));
-        body.write(trak(audio, 2, false));
+        for (int i = 0; i < audios.size(); i++) {
+            body.write(trak(audios.get(i), i + 2, false));
+        }
         return box("moov", body.toByteArray());
     }
 
-    private static byte[] mvhd(long durationMs) throws Exception {
+    private static byte[] mvhd(long durationMs, int nextTrackId)
+            throws Exception {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         writeInt(body, 0);              // version/flags
         writeInt(body, 0);              // creation
@@ -629,7 +704,7 @@ public final class Mp4Muxer {
         for (int i = 0; i < 6; i++) {
             writeInt(body, 0);
         }
-        writeInt(body, 3);              // next track id
+        writeInt(body, nextTrackId);    // next track id
         return box("mvhd", body.toByteArray());
     }
 
@@ -640,7 +715,7 @@ public final class Mp4Muxer {
         body.write(edts(track));
         ByteArrayOutputStream mdia = new ByteArrayOutputStream();
         mdia.write(mdhd(track));
-        mdia.write(hdlr(isVideo));
+        mdia.write(hdlr(track, isVideo));
         mdia.write(minf(track, isVideo));
         body.write(box("mdia", mdia.toByteArray()));
         return box("trak", body.toByteArray());
@@ -649,7 +724,11 @@ public final class Mp4Muxer {
     private static byte[] tkhd(Track track, int id, boolean isVideo)
             throws Exception {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
-        writeInt(body, 0x00000003);     // version 0, enabled + in movie
+        // Alternate audio tracks ride in-movie but not enabled, so
+        // only the primary language sounds until the user picks
+        // another from the player's audio menu.
+        writeInt(body, track.alternate && !track.primary
+                ? 0x00000002 : 0x00000003);
         writeInt(body, 0);
         writeInt(body, 0);
         writeInt(body, id);
@@ -658,7 +737,7 @@ public final class Mp4Muxer {
         writeInt(body, 0);
         writeInt(body, 0);
         writeShort(body, 0);            // layer
-        writeShort(body, 0);            // alternate group
+        writeShort(body, track.alternate ? 1 : 0); // alternate group
         writeShort(body, isVideo ? 0 : 0x0100);
         writeShort(body, 0);
         int[] matrix = {0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000};
@@ -695,12 +774,13 @@ public final class Mp4Muxer {
         writeInt(body, 0);
         writeInt(body, track.timescale);
         writeInt(body, clampU32(track.mediaDuration));
-        writeShort(body, 0x55C4);       // und
+        writeShort(body, packedLanguage(track.language));
         writeShort(body, 0);
         return box("mdhd", body.toByteArray());
     }
 
-    private static byte[] hdlr(boolean isVideo) throws Exception {
+    private static byte[] hdlr(Track track, boolean isVideo)
+            throws Exception {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         writeInt(body, 0);
         writeInt(body, 0);
@@ -708,9 +788,52 @@ public final class Mp4Muxer {
         writeInt(body, 0);
         writeInt(body, 0);
         writeInt(body, 0);
-        body.write((isVideo ? "VideoHandler\0" : "SoundHandler\0")
-                .getBytes("UTF-8"));
+        String name = isVideo ? "VideoHandler"
+                : track.label == null || track.label.isEmpty()
+                        ? "SoundHandler" : track.label;
+        body.write((name + "\0").getBytes("UTF-8"));
         return box("hdlr", body.toByteArray());
+    }
+
+    /** mdhd language: ISO 639-2/T packed 5 bits per letter, und default. */
+    private static int packedLanguage(String language) {
+        String code = iso639(language);
+        int packed = 0;
+        for (int i = 0; i < 3; i++) {
+            packed = (packed << 5) | (code.charAt(i) - 0x60);
+        }
+        return packed;
+    }
+
+    private static String iso639(String language) {
+        if (language == null) {
+            return "und";
+        }
+        String code = language.trim().toLowerCase(java.util.Locale.US);
+        int dash = code.indexOf('-');
+        if (dash > 0) {
+            code = code.substring(0, dash);
+        }
+        if (code.length() == 3) {
+            return code;
+        }
+        String[][] map = {
+                {"hi", "hin"}, {"en", "eng"}, {"es", "spa"},
+                {"fr", "fra"}, {"de", "deu"}, {"pt", "por"},
+                {"ru", "rus"}, {"ja", "jpn"}, {"ko", "kor"},
+                {"ar", "ara"}, {"bn", "ben"}, {"ta", "tam"},
+                {"te", "tel"}, {"mr", "mar"}, {"gu", "guj"},
+                {"kn", "kan"}, {"ml", "mal"}, {"pa", "pan"},
+                {"ur", "urd"}, {"id", "ind"}, {"it", "ita"},
+                {"nl", "nld"}, {"pl", "pol"}, {"tr", "tur"},
+                {"vi", "vie"}, {"th", "tha"}, {"zh", "zho"},
+        };
+        for (String[] pair : map) {
+            if (pair[0].equals(code)) {
+                return pair[1];
+            }
+        }
+        return "und";
     }
 
     private static byte[] minf(Track track, boolean isVideo) throws Exception {

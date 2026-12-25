@@ -370,4 +370,43 @@ public final class PlayerExtras {
         return wanted != null && offered != null
                 && wanted.equalsIgnoreCase(offered);
     }
+
+    // ------------------------------------------------- background recovery
+
+    /** Media3 ERROR_CODE_IO_BAD_HTTP_STATUS (403/410 stream refusal). */
+    public static final int ERROR_BAD_HTTP_STATUS = 2004;
+
+    /**
+     * Whether a player error with no watch page alive (miniplayer /
+     * background audio) should re-resolve fresh stream URLs instead
+     * of dying silently: bad HTTP status means the signed URLs were
+     * refused or expired, and retrying the same source cannot work.
+     * Other IO errors get one in-place retry at the call site.
+     */
+    public static boolean isRefusedStreamError(int errorCode) {
+        return errorCode == ERROR_BAD_HTTP_STATUS;
+    }
+
+    public static boolean isTransientIoError(int errorCode) {
+        return errorCode >= 2000 && errorCode < 3000
+                && errorCode != ERROR_BAD_HTTP_STATUS;
+    }
+
+    /**
+     * Next client-ladder rung for background recovery, or -1 when the
+     * ladder is exhausted. Recovery starts one rung past the client
+     * that just got refused, walks to the end, then wraps once to the
+     * first client with a fresh visitor identity (the call site
+     * resets it) before giving up.
+     */
+    public static int nextRecoveryAttempt(int failedAttempt,
+            int clientCount, boolean visitorRerolled) {
+        if (clientCount <= 0) {
+            return -1;
+        }
+        if (failedAttempt + 1 < clientCount) {
+            return failedAttempt + 1;
+        }
+        return visitorRerolled ? -1 : 0;
+    }
 }

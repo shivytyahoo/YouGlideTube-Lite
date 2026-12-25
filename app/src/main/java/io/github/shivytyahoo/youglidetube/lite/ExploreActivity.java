@@ -100,6 +100,12 @@ public final class ExploreActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        io.github.shivytyahoo.youglidetube.lite.core.FeedPreview.stop();
+        super.onPause();
+    }
+
+    @Override
     public void onBackPressed() {
         if (!backStack.isEmpty()) {
             String[] state = backStack.remove(backStack.size() - 1);
@@ -759,6 +765,14 @@ public final class ExploreActivity extends Activity {
         }
         thumbFrame.addView(thumb, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, thumbHeight));
+        final android.view.TextureView preview =
+                new android.view.TextureView(this);
+        preview.setVisibility(View.GONE);
+        preview.setFocusable(false);
+        preview.setClickable(false);
+        Ui.clipRounded(preview, 8);
+        thumbFrame.addView(preview, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, thumbHeight));
         String thumbUrl = music && !item.channelAvatarUrl.isEmpty()
                 ? item.channelAvatarUrl : item.thumbUrl();
         if (!thumbUrl.isEmpty() && (item.id.length() == 11
@@ -812,10 +826,49 @@ public final class ExploreActivity extends Activity {
                         && !item.channelId.isEmpty());
         card.setFocusable(actionable);
         card.setClickable(actionable);
+        if (actionable && item.id.length() == 11 && !shorts && !music) {
+            // Feed preview on TV focus / mouse hover; stops on loss.
+            card.setOnFocusChangeListener(
+                    new View.OnFocusChangeListener() {
+                        @Override
+                        public void onFocusChange(View v,
+                                                  boolean hasFocus) {
+                            if (hasFocus) {
+                                io.github.shivytyahoo.youglidetube.lite
+                                        .core.FeedPreview.schedule(
+                                                ExploreActivity.this,
+                                                preview, item);
+                            } else {
+                                io.github.shivytyahoo.youglidetube.lite
+                                        .core.FeedPreview.stop();
+                            }
+                        }
+                    });
+            card.setOnHoverListener(new View.OnHoverListener() {
+                @Override
+                public boolean onHover(View v,
+                                       android.view.MotionEvent event) {
+                    if (event.getAction()
+                            == android.view.MotionEvent.ACTION_HOVER_ENTER) {
+                        io.github.shivytyahoo.youglidetube.lite.core
+                                .FeedPreview.schedule(
+                                        ExploreActivity.this, preview,
+                                        item);
+                    } else if (event.getAction()
+                            == android.view.MotionEvent.ACTION_HOVER_EXIT) {
+                        io.github.shivytyahoo.youglidetube.lite.core
+                                .FeedPreview.stop();
+                    }
+                    return false;
+                }
+            });
+        }
         if (actionable) {
             card.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .FeedPreview.stop();
                     if (shorts && item.id.length() == 11) {
                         openShorts(item);
                     } else if (music && item.id.isEmpty()

@@ -655,6 +655,15 @@ public final class SearchApi {
         Set<String> seenPlaylists = new HashSet<String>();
         Set<String> seenShorts = new HashSet<String>();
         harvest(root, result, seenChannels, seenPlaylists, seenShorts, 0);
+        DiscoveryApi.annotateAi(root, result.shorts);
+        java.util.List<VideoItem> keptVideos =
+                DiscoveryApi.filterAiCaptured(result.page.videos);
+        result.page.videos.clear();
+        result.page.videos.addAll(keptVideos);
+        java.util.List<VideoItem> keptShorts =
+                DiscoveryApi.filterAiCaptured(result.shorts);
+        result.shorts.clear();
+        result.shorts.addAll(keptShorts);
         result.about = parseAbout(root);
         return result;
     }

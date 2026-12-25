@@ -273,6 +273,12 @@ public final class ShortsApi {
                 }
             }
         }
+        java.util.List<VideoItem> items =
+                new java.util.ArrayList<VideoItem>();
+        for (Short shortItem : page.shorts) {
+            items.add(shortItem.item);
+        }
+        DiscoveryApi.annotateAi(root, items);
         page.continuation = continuation.isEmpty() ? null : prefix + continuation;
         return page;
     }

@@ -16,6 +16,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import io.github.shivytyahoo.youglidetube.lite.core.EngagementGuards;
 import io.github.shivytyahoo.youglidetube.lite.core.InnerTube;
 import io.github.shivytyahoo.youglidetube.lite.core.Models.ChannelPage;
 import io.github.shivytyahoo.youglidetube.lite.core.Models.VideoItem;
@@ -91,6 +92,12 @@ public final class ChannelActivity extends Activity {
             new java.util.ArrayList<String>();
     private final java.util.Map<String, String> postReplyContinuations =
             new java.util.HashMap<String, String>();
+    private int postCommentSort; // 0 Top, 1 Newest, 2 Oldest
+    private boolean postCommentsTimedOnly;
+    private final java.util.List<String> postSortTokens =
+            new java.util.ArrayList<String>();
+    private final Button[] postSortChips = new Button[4];
+    private boolean postSortReplacePending;
     private String pendingPostOwnText = "";
     private int pendingPostOwnRetries;
     private View lastPostCard;
@@ -834,6 +841,11 @@ public final class ChannelActivity extends Activity {
                                 if (videos.isEmpty()) {
                                     videos.addAll(result.shorts);
                                 }
+                                videos = io.github.shivytyahoo
+                                        .youglidetube.lite.core
+                                        .DiscoveryApi.filterAi(
+                                                ChannelActivity.this,
+                                                videos);
                                 boolean fresh = true;
                                 if (append) {
                                     java.util.List<VideoItem> deduped =
@@ -1307,6 +1319,9 @@ public final class ChannelActivity extends Activity {
                         if (videos.isEmpty()) {
                             videos.addAll(result.shorts);
                         }
+                        videos = io.github.shivytyahoo.youglidetube
+                                .lite.core.DiscoveryApi.filterAi(
+                                        ChannelActivity.this, videos);
                         boolean playlistsTab = io.github.shivytyahoo
                                 .youglidetube.lite.core.SearchApi
                                 .TAB_PLAYLISTS.equals(tab);
@@ -1657,7 +1672,9 @@ public final class ChannelActivity extends Activity {
                         ThumbLoader.get(ChannelActivity.this).load(
                                 avatarView, result.info.avatarUrl, Ui.dp(ChannelActivity.this, 176));
                     }
-                    adapter.setItems(result.page.videos);
+                    adapter.setItems(io.github.shivytyahoo.youglidetube
+                            .lite.core.DiscoveryApi.filterAi(ChannelActivity.this,
+                                    result.page.videos));
                     grid.setSelection(0);
                     if (!onVideosTab()) {
                         // Opened straight onto Posts: this load only
@@ -1676,7 +1693,9 @@ public final class ChannelActivity extends Activity {
                     }
                     java.util.List<VideoItem> fresh =
                             new java.util.ArrayList<VideoItem>();
-                    for (VideoItem item : result.page.videos) {
+                    for (VideoItem item : io.github.shivytyahoo
+                            .youglidetube.lite.core.DiscoveryApi
+                            .filterAi(ChannelActivity.this, result.page.videos)) {
                         if (seen.add(item.id)) {
                             fresh.add(item);
                         }
@@ -2189,6 +2208,90 @@ public final class ChannelActivity extends Activity {
         return fresh;
     }
 
+    private interface PostEndpointPicker {
+        String pick(io.github.shivytyahoo.youglidetube.lite.core
+                .DiscoveryApi.Post fresh);
+    }
+
+    /**
+     * Fresh-endpoint refresher for a post/poll vote: re-fetches the
+     * posts page, finds the same post, copies its fresh endpoints,
+     * answers the picked one. Used once after a stale refusal.
+     */
+    private io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
+            .TokenRefresher postRefresher(
+            final io.github.shivytyahoo.youglidetube.lite.core
+                    .DiscoveryApi.Post post,
+            final PostEndpointPicker picker) {
+        return new io.github.shivytyahoo.youglidetube.lite.core
+                .AccountExtras.TokenRefresher() {
+            @Override
+            public void refresh(
+                    final InnerTube.Callback<String> cb) {
+                io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi
+                        .communityPosts(channelId, null,
+                                new io.github.shivytyahoo.youglidetube
+                                        .lite.core.DiscoveryApi
+                                        .Callback<io.github.shivytyahoo
+                                                .youglidetube.lite.core
+                                                .DiscoveryApi.PostsPage>() {
+                                    @Override
+                                    public void onResult(
+                                            io.github.shivytyahoo
+                                                    .youglidetube.lite
+                                                    .core.DiscoveryApi
+                                                    .PostsPage page) {
+                                        for (io.github.shivytyahoo
+                                                .youglidetube.lite.core
+                                                .DiscoveryApi.Post fresh
+                                                : page.posts) {
+                                            if (!post.id.equals(
+                                                    fresh.id)) {
+                                                continue;
+                                            }
+                                            post.likeEndpointJson =
+                                                    fresh.likeEndpointJson;
+                                            post.unlikeEndpointJson =
+                                                    fresh.unlikeEndpointJson;
+                                            post.dislikeEndpointJson =
+                                                    fresh.dislikeEndpointJson;
+                                            post.undislikeEndpointJson =
+                                                    fresh.undislikeEndpointJson;
+                                            for (int i = 0;
+                                                    i < post.poll.size()
+                                                    && i < fresh.poll
+                                                            .size();
+                                                    i++) {
+                                                post.poll.get(i)
+                                                        .voteEndpointJson =
+                                                        fresh.poll.get(i)
+                                                                .voteEndpointJson;
+                                            }
+                                            String token =
+                                                    picker.pick(post);
+                                            if (token == null
+                                                    || token.isEmpty()) {
+                                                cb.onError("No fresh "
+                                                        + "endpoint for "
+                                                        + "this post.");
+                                            } else {
+                                                cb.onResult(token);
+                                            }
+                                            return;
+                                        }
+                                        cb.onError("This post is no "
+                                                + "longer available.");
+                                    }
+
+                                    @Override
+                                    public void onError(String message) {
+                                        cb.onError(message);
+                                    }
+                                });
+            }
+        };
+    }
+
     private void votePost(
             final io.github.shivytyahoo.youglidetube.lite.core
                     .DiscoveryApi.Post post, final boolean like,
@@ -2231,7 +2334,22 @@ public final class ChannelActivity extends Activity {
         }
         final View rebuilt = refreshPostCard(post, card);
         io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
-                .performCommentAction(this, endpoint,
+                .performCommentActionWithRefresh(this, endpoint,
+                        postRefresher(post, new PostEndpointPicker() {
+                            @Override
+                            public String pick(
+                                    io.github.shivytyahoo.youglidetube
+                                            .lite.core.DiscoveryApi
+                                            .Post fresh) {
+                                return like
+                                        ? (wasLiked
+                                                ? fresh.unlikeEndpointJson
+                                                : fresh.likeEndpointJson)
+                                        : (wasDisliked
+                                                ? fresh.undislikeEndpointJson
+                                                : fresh.dislikeEndpointJson);
+                            }
+                        }),
                         new InnerTube.Callback<Boolean>() {
                             @Override
                             public void onResult(Boolean ok) {
@@ -2310,8 +2428,23 @@ public final class ChannelActivity extends Activity {
             c.selected = c == choice;
         }
         final View rebuilt = refreshPostCard(post, card);
+        final int choiceIndex = post.poll.indexOf(choice);
         io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
-                .performCommentAction(this, choice.voteEndpointJson,
+                .performCommentActionWithRefresh(this,
+                        choice.voteEndpointJson,
+                        postRefresher(post, new PostEndpointPicker() {
+                            @Override
+                            public String pick(
+                                    io.github.shivytyahoo.youglidetube
+                                            .lite.core.DiscoveryApi
+                                            .Post fresh) {
+                                return choiceIndex >= 0
+                                        && choiceIndex < fresh.poll.size()
+                                        ? fresh.poll.get(choiceIndex)
+                                                .voteEndpointJson
+                                        : "";
+                            }
+                        }),
                         new InnerTube.Callback<Boolean>() {
                             @Override
                             public void onResult(Boolean ok) {
@@ -2444,6 +2577,56 @@ public final class ChannelActivity extends Activity {
         header.addView(close, new LinearLayout.LayoutParams(
                 Ui.dp(this, tv ? 48 : 40), Ui.dp(this, tv ? 48 : 40)));
         sheet.addView(header);
+        LinearLayout postChips = new LinearLayout(this);
+        postChips.setOrientation(LinearLayout.HORIZONTAL);
+        String[] postLabels = {"Top", "Newest", "Oldest", "Timed"};
+        for (int i = 0; i < postLabels.length; i++) {
+            final int chipIndex = i;
+            Button chip = Ui.button(this, postLabels[i]);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (chipIndex == 3) {
+                        postCommentsTimedOnly =
+                                !postCommentsTimedOnly;
+                        postCommentsAdapter.applySort(
+                                postCommentSort,
+                                postCommentsTimedOnly);
+                    } else {
+                        postCommentSort = chipIndex;
+                        // Oldest reads the Newest (slot 1)
+                        // continuation and reverses whole threads.
+                        int tokenIndex = chipIndex == 2 ? 1 : chipIndex;
+                        if (tokenIndex < postSortTokens.size()
+                                && !postSortTokens.get(tokenIndex)
+                                        .isEmpty()
+                                && activePost != null
+                                && !postCommentsLoading
+                                && !postSortReplacePending) {
+                            postSortReplacePending = true;
+                            postCommentsGen++;
+                            loadPostComments(postSortTokens
+                                    .get(tokenIndex), false);
+                        } else {
+                            postCommentsAdapter.applySort(
+                                    postCommentSort,
+                                    postCommentsTimedOnly);
+                        }
+                    }
+                    refreshPostSortChips();
+                }
+            });
+            postSortChips[i] = chip;
+            LinearLayout.LayoutParams chipParams =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            chipParams.setMargins(0, Ui.dp(this, 8), Ui.dp(this, 8),
+                    Ui.dp(this, 8));
+            postChips.addView(chip, chipParams);
+        }
+        sheet.addView(postChips);
+        refreshPostSortChips();
         postCommentsStatus = Ui.text(this, "", 13,
                 Ui.TEXT_SECONDARY, false);
         sheet.addView(postCommentsStatus);
@@ -2533,11 +2716,30 @@ public final class ChannelActivity extends Activity {
         return sheet;
     }
 
+    private void refreshPostSortChips() {
+        for (int i = 0; i < postSortChips.length; i++) {
+            Button chip = postSortChips[i];
+            if (chip == null) {
+                continue;
+            }
+            boolean active = i == 3 ? postCommentsTimedOnly
+                    : postCommentSort == i;
+            chip.setBackground(Ui.chipBackground(this, active));
+            chip.setTextColor(active
+                    ? android.graphics.Color.WHITE : Ui.TEXT);
+        }
+    }
+
     private void openPostComments(
             io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi.Post post,
             View card) {
         activePost = post;
         lastPostCard = card;
+        postCommentSort = 0;
+        postCommentsTimedOnly = false;
+        postSortTokens.clear();
+        postSortReplacePending = false;
+        refreshPostSortChips();
         postCommentsGen++;
         postCommentsContinuation = null;
         postCreateCandidates.clear();
@@ -2633,6 +2835,11 @@ public final class ChannelActivity extends Activity {
                                 postCommentsRetries = 0;
                                 postCommentsContinuation =
                                         result.page.continuation;
+                                if (!result.page.sortTokens.isEmpty()) {
+                                    postSortTokens.clear();
+                                    postSortTokens.addAll(
+                                            result.page.sortTokens);
+                                }
                                 if (!result.createCandidates.isEmpty()) {
                                     postCreateCandidates.clear();
                                     postCreateCandidates.addAll(
@@ -2659,7 +2866,11 @@ public final class ChannelActivity extends Activity {
                                         movePostOwnToTop(fresh);
                                     }
                                     postCommentsAdapter.setItems(fresh);
+                                    postSortReplacePending = false;
                                 }
+                                postCommentsAdapter.applySort(
+                                        postCommentSort,
+                                        postCommentsTimedOnly);
                                 postCommentsStatus.setText(
                                         postCommentsAdapter.getCount() == 0
                                                 ? "No comments yet." : "");
@@ -2782,6 +2993,11 @@ public final class ChannelActivity extends Activity {
     }
 
     private void postPostComment(final String text) {
+        postPostComment(text, false);
+    }
+
+    private void postPostComment(final String text,
+            final boolean retried) {
         if (!requirePostSignIn("comment on posts")) {
             return;
         }
@@ -2821,6 +3037,50 @@ public final class ChannelActivity extends Activity {
 
                             @Override
                             public void onError(String message) {
+                                // Create tokens go stale while the
+                                // sheet sits open: refresh them from
+                                // a fresh post-comments fetch and
+                                // retry the same text once.
+                                if (!retried && activePost != null
+                                        && EngagementGuards
+                                                .isStaleWriteError(
+                                                        message)) {
+                                    io.github.shivytyahoo
+                                            .youglidetube.lite.core
+                                            .DiscoveryApi
+                                            .invalidatePostComments(
+                                                    activePost.id);
+                                    io.github.shivytyahoo
+                                            .youglidetube.lite.core
+                                            .DiscoveryApi.postComments(
+                                                    activePost, null,
+                                                    new io.github
+                                                            .shivytyahoo
+                                                            .youglidetube
+                                                            .lite.core
+                                                            .DiscoveryApi
+                                                            .Callback<
+                                                                    io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi.PostCommentsPage>() {
+                                                        @Override
+                                                        public void onResult(
+                                                                io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi.PostCommentsPage result) {
+                                                            if (!result.createCandidates.isEmpty()) {
+                                                                postCreateCandidates.clear();
+                                                                postCreateCandidates.addAll(result.createCandidates);
+                                                            }
+                                                            postPostComment(text, true);
+                                                        }
+
+                                                        @Override
+                                                        public void onError(
+                                                                String m) {
+                                                            resetPostCommentButton();
+                                                            postCommentsStatus.setText("");
+                                                            toast(message);
+                                                        }
+                                                    });
+                                    return;
+                                }
                                 resetPostCommentButton();
                                 postCommentsStatus.setText("");
                                 toast(message);
@@ -2828,11 +3088,145 @@ public final class ChannelActivity extends Activity {
                         });
     }
 
+    private interface PostTokenPicker {
+        String pick(io.github.shivytyahoo.youglidetube.lite.core.Models
+                .CommentItem fresh);
+    }
+
+    /**
+     * Fresh-token refresher for one post-comment row: re-fetches the
+     * post comments (or the replies thread for a reply), finds the
+     * same comment id, copies its fresh tokens onto the row, and
+     * answers the picked token. Used once after a stale refusal.
+     */
+    private io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
+            .TokenRefresher postCommentRefresher(
+            final io.github.shivytyahoo.youglidetube.lite.core.Models
+                    .CommentItem item,
+            final PostTokenPicker picker) {
+        return new io.github.shivytyahoo.youglidetube.lite.core
+                .AccountExtras.TokenRefresher() {
+            @Override
+            public void refresh(
+                    final InnerTube.Callback<String> cb) {
+                if (item.isReply && item.repliesToken != null
+                        && !item.repliesToken.isEmpty()) {
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .DiscoveryApi.postCommentReplies(
+                                    item.repliesToken,
+                                    new io.github.shivytyahoo
+                                            .youglidetube.lite.core
+                                            .DiscoveryApi.Callback<
+                                                    io.github.shivytyahoo
+                                                            .youglidetube
+                                                            .lite.core
+                                                            .Models
+                                                            .CommentsPage>() {
+                                        @Override
+                                        public void onResult(
+                                                io.github.shivytyahoo
+                                                        .youglidetube
+                                                        .lite.core.Models
+                                                        .CommentsPage page) {
+                                            answerPostToken(item,
+                                                    page.comments,
+                                                    picker, cb);
+                                        }
+
+                                        @Override
+                                        public void onError(
+                                                String message) {
+                                            cb.onError(message);
+                                        }
+                                    });
+                    return;
+                }
+                if (activePost == null) {
+                    cb.onError("Post is no longer open.");
+                    return;
+                }
+                io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi
+                        .invalidatePostComments(activePost.id);
+                io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi
+                        .postComments(activePost, null,
+                                new io.github.shivytyahoo.youglidetube
+                                        .lite.core.DiscoveryApi
+                                        .Callback<io.github.shivytyahoo
+                                                .youglidetube.lite.core
+                                                .DiscoveryApi
+                                                .PostCommentsPage>() {
+                                    @Override
+                                    public void onResult(
+                                            io.github.shivytyahoo
+                                                    .youglidetube.lite
+                                                    .core.DiscoveryApi
+                                                    .PostCommentsPage
+                                                    result) {
+                                        if (!result.createCandidates
+                                                .isEmpty()) {
+                                            postCreateCandidates.clear();
+                                            postCreateCandidates.addAll(
+                                                    result
+                                                            .createCandidates);
+                                        }
+                                        answerPostToken(item,
+                                                result.page.comments,
+                                                picker, cb);
+                                    }
+
+                                    @Override
+                                    public void onError(String message) {
+                                        cb.onError(message);
+                                    }
+                                });
+            }
+        };
+    }
+
+    private void answerPostToken(
+            io.github.shivytyahoo.youglidetube.lite.core.Models
+                    .CommentItem item,
+            java.util.List<io.github.shivytyahoo.youglidetube.lite
+                    .core.Models.CommentItem> fresh,
+            PostTokenPicker picker, InnerTube.Callback<String> cb) {
+        for (io.github.shivytyahoo.youglidetube.lite.core.Models
+                .CommentItem candidate : fresh) {
+            boolean same = item.commentId != null
+                    && !item.commentId.isEmpty()
+                    && item.commentId.equals(candidate.commentId);
+            if (!same) {
+                continue;
+            }
+            item.likeEndpointJson = candidate.likeEndpointJson;
+            item.unlikeEndpointJson = candidate.unlikeEndpointJson;
+            item.dislikeEndpointJson = candidate.dislikeEndpointJson;
+            item.undislikeEndpointJson =
+                    candidate.undislikeEndpointJson;
+            item.deleteEndpointJson = candidate.deleteEndpointJson;
+            item.createReplyParams = candidate.createReplyParams;
+            item.updateCommentParams = candidate.updateCommentParams;
+            item.updateReplyParams = candidate.updateReplyParams;
+            String token = picker.pick(item);
+            if (token == null || token.isEmpty()) {
+                cb.onError("No fresh token for this comment.");
+            } else {
+                cb.onResult(token);
+            }
+            return;
+        }
+        cb.onError("This comment is no longer available.");
+    }
+
     private void votePostComment(
             final io.github.shivytyahoo.youglidetube.lite.core.Models
                     .CommentItem item, final int direction) {
         if (!requirePostSignIn("react to comments")) {
             return;
+        }
+        final String guardKey =
+                EngagementGuards.voteKey("post", item);
+        if (!EngagementGuards.tryAcquire(guardKey)) {
+            return; // double-tap: one vote per comment in flight
         }
         final int before = item.voteState;
         final int after = before == direction ? 0 : direction;
@@ -2845,21 +3239,47 @@ public final class ChannelActivity extends Activity {
                     : item.dislikeEndpointJson;
         }
         if (endpoint == null || endpoint.isEmpty()) {
+            EngagementGuards.release(guardKey);
             toast("This comment cannot be changed here.");
             return;
         }
+        final boolean likeDirection = direction > 0;
         item.voteState = after;
         item.likeDelta += (after == 1 ? 1 : 0) - (before == 1 ? 1 : 0);
         postCommentsAdapter.notifyDataSetChanged();
         io.github.shivytyahoo.youglidetube.lite.core.AccountExtras
-                .performCommentAction(this, endpoint,
+                .performCommentActionWithRefresh(this, endpoint,
+                        postCommentRefresher(item,
+                                new PostTokenPicker() {
+                                    @Override
+                                    public String pick(
+                                            io.github.shivytyahoo
+                                                    .youglidetube.lite
+                                                    .core.Models
+                                                    .CommentItem fresh) {
+                                        if (likeDirection) {
+                                            return before == 1
+                                                    ? fresh
+                                                            .unlikeEndpointJson
+                                                    : fresh
+                                                            .likeEndpointJson;
+                                        }
+                                        return before == -1
+                                                ? fresh
+                                                        .undislikeEndpointJson
+                                                : fresh
+                                                        .dislikeEndpointJson;
+                                    }
+                                }),
                         new InnerTube.Callback<Boolean>() {
                             @Override
                             public void onResult(Boolean ok) {
+                                EngagementGuards.release(guardKey);
                             }
 
                             @Override
                             public void onError(String message) {
+                                EngagementGuards.release(guardKey);
                                 item.voteState = before;
                                 item.likeDelta -= (after == 1 ? 1 : 0)
                                         - (before == 1 ? 1 : 0);
@@ -3016,9 +3436,17 @@ public final class ChannelActivity extends Activity {
                     public void onText(final String text) {
                         postCommentsStatus.setText("Posting reply...");
                         io.github.shivytyahoo.youglidetube.lite.core
-                                .AccountExtras.replyComment(
+                                .AccountExtras.replyCommentWithRefresh(
                                         ChannelActivity.this,
                                         item.createReplyParams, text,
+                                        postCommentRefresher(item,
+                                                new PostTokenPicker() {
+                                                    @Override
+                                                    public String pick(
+                                                            io.github.shivytyahoo.youglidetube.lite.core.Models.CommentItem fresh) {
+                                                        return fresh.createReplyParams;
+                                                    }
+                                                }),
                                         new InnerTube.Callback<Boolean>() {
                                             @Override
                                             public void onResult(Boolean ok) {
@@ -3056,7 +3484,23 @@ public final class ChannelActivity extends Activity {
                     .CommentItem item) {
         final java.util.List<String> labels =
                 new java.util.ArrayList<String>();
+        // TV: centre on a row opens this menu, so like/dislike and
+        // replies must live here too, not only on the small row
+        // buttons a remote cannot reliably land on.
+        labels.add(item.voteState == 1 ? "Unlike" : "Like");
+        labels.add(item.voteState == -1 ? "Undislike" : "Dislike");
         labels.add("Reply");
+        if (!item.isReply && item.replyCountText != null
+                && !item.replyCountText.isEmpty()
+                && !"0".equals(item.replyCountText)) {
+            labels.add(postCommentsAdapter.isExpanded(item)
+                    ? "Hide replies" : "View replies");
+            if (postCommentsAdapter.isExpanded(item)
+                    && postReplyContinuations.containsKey(
+                            postCommentsAdapter.keyOf(item))) {
+                labels.add("View more replies");
+            }
+        }
         labels.add("Copy text");
         boolean own = item.isOwn
                 || !item.deleteEndpointJson.isEmpty()
@@ -3076,7 +3520,19 @@ public final class ChannelActivity extends Activity {
                                     android.content.DialogInterface d,
                                     int which) {
                                 String label = labels.get(which);
-                                if ("Reply".equals(label)) {
+                                if ("Like".equals(label)
+                                        || "Unlike".equals(label)) {
+                                    votePostComment(item, 1);
+                                } else if ("Dislike".equals(label)
+                                        || "Undislike".equals(label)) {
+                                    votePostComment(item, -1);
+                                } else if ("View replies".equals(label)
+                                        || "Hide replies".equals(label)) {
+                                    togglePostReplies(item);
+                                } else if ("View more replies"
+                                        .equals(label)) {
+                                    loadMorePostReplies(item);
+                                } else if ("Reply".equals(label)) {
                                     replyToPostComment(item);
                                 } else if ("Copy text".equals(label)) {
                                     android.content.ClipboardManager cm =
@@ -3133,14 +3589,32 @@ public final class ChannelActivity extends Activity {
                                 };
                         if (item.isReply) {
                             io.github.shivytyahoo.youglidetube.lite.core
-                                    .AccountExtras.editReply(
+                                    .AccountExtras.editReplyWithRefresh(
                                             ChannelActivity.this, params,
-                                            text, cb);
+                                            text,
+                                            postCommentRefresher(item,
+                                                    new PostTokenPicker() {
+                                                        @Override
+                                                        public String pick(
+                                                                io.github.shivytyahoo.youglidetube.lite.core.Models.CommentItem fresh) {
+                                                            return fresh.updateReplyParams;
+                                                        }
+                                                    }),
+                                            cb);
                         } else {
                             io.github.shivytyahoo.youglidetube.lite.core
-                                    .AccountExtras.editComment(
+                                    .AccountExtras.editCommentWithRefresh(
                                             ChannelActivity.this, params,
-                                            text, cb);
+                                            text,
+                                            postCommentRefresher(item,
+                                                    new PostTokenPicker() {
+                                                        @Override
+                                                        public String pick(
+                                                                io.github.shivytyahoo.youglidetube.lite.core.Models.CommentItem fresh) {
+                                                            return fresh.updateCommentParams;
+                                                        }
+                                                    }),
+                                            cb);
                         }
                     }
                 });
@@ -3168,9 +3642,17 @@ public final class ChannelActivity extends Activity {
                                     int which) {
                                 io.github.shivytyahoo.youglidetube.lite
                                         .core.AccountExtras
-                                        .performCommentAction(
+                                        .performCommentActionWithRefresh(
                                                 ChannelActivity.this,
                                                 item.deleteEndpointJson,
+                                                postCommentRefresher(item,
+                                                        new PostTokenPicker() {
+                                                            @Override
+                                                            public String pick(
+                                                                    io.github.shivytyahoo.youglidetube.lite.core.Models.CommentItem fresh) {
+                                                                return fresh.deleteEndpointJson;
+                                                            }
+                                                        }),
                                                 new InnerTube
                                                         .Callback<Boolean>() {
                                                     @Override
@@ -3208,6 +3690,14 @@ public final class ChannelActivity extends Activity {
                         .youglidetube.lite.core.Models.CommentItem>();
         private final java.util.Set<String> expanded =
                 new java.util.HashSet<String>();
+        private int sort;
+        private boolean timedOnly;
+
+        void applySort(int sort, boolean timedOnly) {
+            this.sort = sort;
+            this.timedOnly = timedOnly;
+            rebuild();
+        }
 
         String keyOf(io.github.shivytyahoo.youglidetube.lite.core.Models
                 .CommentItem item) {
@@ -3299,6 +3789,7 @@ public final class ChannelActivity extends Activity {
                 for (io.github.shivytyahoo.youglidetube.lite.core.Models
                         .CommentItem reply : replies) {
                     reply.isReply = true;
+                    reply.repliesToken = parent.repliesToken;
                     if (!containsKey(all, reply)) {
                         all.add(insertAt++, reply);
                     }
@@ -3341,17 +3832,72 @@ public final class ChannelActivity extends Activity {
                     selectedKey = keyOf(items.get(selected));
                 }
             }
-            items.clear();
-            String expandedParent = null;
+            // Whole threads (parent + its loaded replies) are the
+            // sort unit: Oldest/Timed must never split a reply away
+            // from its parent.
+            java.util.regex.Pattern stamp = java.util.regex.Pattern
+                    .compile("\\b\\d{1,2}:\\d{2}(:\\d{2})?\\b");
+            java.util.List<java.util.List<io.github.shivytyahoo
+                    .youglidetube.lite.core.Models.CommentItem>> groups =
+                    new java.util.ArrayList<java.util.List<
+                            io.github.shivytyahoo.youglidetube.lite
+                                    .core.Models.CommentItem>>();
+            java.util.List<io.github.shivytyahoo.youglidetube.lite
+                    .core.Models.CommentItem> group = null;
             for (io.github.shivytyahoo.youglidetube.lite.core.Models
                     .CommentItem item : all) {
                 if (!item.isReply) {
-                    expandedParent = expanded.contains(keyOf(item))
-                            ? keyOf(item) : null;
-                    items.add(item);
-                } else if (expandedParent != null) {
-                    items.add(item);
+                    group = null;
+                    if (!timedOnly
+                            || stamp.matcher(item.text).find()) {
+                        group = new java.util.ArrayList<
+                                io.github.shivytyahoo.youglidetube
+                                        .lite.core.Models.CommentItem>();
+                        group.add(item);
+                        groups.add(group);
+                    }
+                } else if (group != null
+                        && expanded.contains(keyOf(group.get(0)))) {
+                    group.add(item);
                 }
+            }
+            if (sort == 2) {
+                java.util.List<io.github.shivytyahoo.youglidetube
+                        .lite.core.Models.CommentItem> parents =
+                        new java.util.ArrayList<io.github.shivytyahoo
+                                .youglidetube.lite.core.Models
+                                .CommentItem>();
+                for (java.util.List<io.github.shivytyahoo
+                        .youglidetube.lite.core.Models.CommentItem> g
+                        : groups) {
+                    parents.add(g.get(0));
+                }
+                java.util.List<io.github.shivytyahoo.youglidetube
+                        .lite.core.Models.CommentItem> ordered =
+                        EngagementGuards.oldestOrder(parents);
+                java.util.List<java.util.List<io.github.shivytyahoo
+                        .youglidetube.lite.core.Models.CommentItem>>
+                        reordered = new java.util.ArrayList<
+                                java.util.List<io.github.shivytyahoo
+                                        .youglidetube.lite.core.Models
+                                        .CommentItem>>();
+                for (io.github.shivytyahoo.youglidetube.lite.core
+                        .Models.CommentItem parent : ordered) {
+                    for (java.util.List<io.github.shivytyahoo
+                            .youglidetube.lite.core.Models
+                            .CommentItem> g : groups) {
+                        if (g.get(0) == parent) {
+                            reordered.add(g);
+                            break;
+                        }
+                    }
+                }
+                groups = reordered;
+            }
+            items.clear();
+            for (java.util.List<io.github.shivytyahoo.youglidetube
+                    .lite.core.Models.CommentItem> g : groups) {
+                items.addAll(g);
             }
             notifyDataSetChanged();
             if (selectedKey != null) {

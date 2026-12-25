@@ -1955,7 +1955,7 @@ public final class DiscoveryApi {
      * whose renderer carries that badge text, so every existing adapter
      * shows the label with no model change.
      */
-    static void annotateAi(Object root, List<VideoItem> videos) {
+    public static void annotateAi(Object root, List<VideoItem> videos) {
         if (root == null || videos.isEmpty()) {
             return;
         }
@@ -2048,6 +2048,143 @@ public final class DiscoveryApi {
     public static void rerollVisitor() {
         visitorData = null;
         visitorLocale = "";
+    }
+
+    // --------------------------------- subscriptions manage (#26)
+
+    /** One subscribed channel for the manage/sort list. */
+    public static final class SubscribedChannel {
+        public String id = "";
+        public String name = "";
+        public String avatarUrl = "";
+        public String subscriberText = "";
+        /** Videos from this channel in the latest feed page (sort key). */
+        public int feedCount;
+    }
+
+    /**
+     * The account's subscribed channels: browse FEchannels (the
+     * /feed/channels surface) on the signed path, harvesting every
+     * channel renderer/lockup shape. When that surface answers with
+     * nothing readable, the caller can fall back to deriving channels
+     * from the subscriptions feed videos it already has.
+     */
+    public static void subscribedChannels(
+            final Callback<List<SubscribedChannel>> cb) {
+        POOL.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject extra = new JSONObject();
+                    extra.put("browseId", "FEchannels");
+                    JSONObject root = InnerTube.signedPost("browse", extra);
+                    List<SubscribedChannel> channels =
+                            new ArrayList<SubscribedChannel>();
+                    harvestChannels(root, channels,
+                            new HashSet<String>(), 0);
+                    deliver(cb, channels);
+                } catch (Exception e) {
+                    deliverError(cb, e);
+                }
+            }
+        });
+    }
+
+    /** Channels derived from feed videos, most-recent-first order. */
+    public static List<SubscribedChannel> channelsFromFeed(
+            List<VideoItem> videos) {
+        Map<String, SubscribedChannel> byId =
+                new LinkedHashMap<String, SubscribedChannel>();
+        if (videos != null) {
+            for (VideoItem item : videos) {
+                if (item.channelId == null || item.channelId.isEmpty()) {
+                    continue;
+                }
+                SubscribedChannel channel = byId.get(item.channelId);
+                if (channel == null) {
+                    channel = new SubscribedChannel();
+                    channel.id = item.channelId;
+                    channel.name = item.channel == null ? ""
+                            : item.channel;
+                    channel.avatarUrl = item.channelAvatarUrl == null
+                            ? "" : item.channelAvatarUrl;
+                    byId.put(channel.id, channel);
+                }
+                channel.feedCount++;
+            }
+        }
+        return new ArrayList<SubscribedChannel>(byId.values());
+    }
+
+    private static void harvestChannels(Object node,
+                                        List<SubscribedChannel> out,
+                                        Set<String> seen, int depth) {
+        if (node == null || depth > 24 || out.size() >= 500) {
+            return;
+        }
+        if (node instanceof JSONObject) {
+            JSONObject obj = (JSONObject) node;
+            SubscribedChannel channel = channelFrom(obj);
+            if (channel != null && seen.add(channel.id)) {
+                out.add(channel);
+            }
+            JSONArray names = obj.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    harvestChannels(obj.opt(names.optString(i)), out,
+                            seen, depth + 1);
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray array = (JSONArray) node;
+            for (int i = 0; i < array.length(); i++) {
+                harvestChannels(array.opt(i), out, seen, depth + 1);
+            }
+        }
+    }
+
+    private static SubscribedChannel channelFrom(JSONObject obj) {
+        String[] rendererKeys = {"channelRenderer", "gridChannelRenderer"};
+        for (String key : rendererKeys) {
+            JSONObject renderer = obj.optJSONObject(key);
+            if (renderer != null) {
+                String id = renderer.optString("channelId");
+                if (!id.startsWith("UC")) {
+                    continue;
+                }
+                SubscribedChannel channel = new SubscribedChannel();
+                channel.id = id;
+                channel.name = text(renderer.optJSONObject("title"));
+                channel.avatarUrl = firstThumb(
+                        renderer.optJSONObject("thumbnail"));
+                channel.subscriberText = text(renderer.optJSONObject(
+                        "subscriberCountText"));
+                if (channel.subscriberText.isEmpty()) {
+                    channel.subscriberText = text(renderer.optJSONObject(
+                            "videoCountText"));
+                }
+                return channel;
+            }
+        }
+        // Lockup shape: contentId is the channel, metadata carries
+        // the name; only accept UC ids so video lockups never leak in.
+        JSONObject lockup = obj.optJSONObject("lockupViewModel");
+        if (lockup != null) {
+            String id = lockup.optString("contentId");
+            if (id.startsWith("UC") && id.length() == 24) {
+                SubscribedChannel channel = new SubscribedChannel();
+                channel.id = id;
+                JSONObject metadata = findObject(lockup,
+                        "lockupMetadataViewModel", 0);
+                if (metadata != null) {
+                    channel.name = text(metadata.optJSONObject("title"));
+                }
+                channel.avatarUrl = firstThumb(
+                        findObject(lockup, "thumbnail", 0));
+                return channel;
+            }
+        }
+        return null;
     }
 
     // ------------------------------------- auto-download RSS (#61) + SRT (#65)

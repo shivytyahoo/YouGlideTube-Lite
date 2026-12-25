@@ -216,6 +216,16 @@ public final class DownloadsActivity extends Activity {
             }
         });
         header.addView(refresh);
+        Button auto = Ui.button(this, "Auto-download");
+        LinearLayout.LayoutParams autoParams = wrap();
+        autoParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+        header.addView(auto, autoParams);
+        auto.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAutoDownloadsDialog();
+            }
+        });
         column.addView(header);
 
         summaryView = Ui.text(this, "Scanning...", 14, Ui.TEXT_SECONDARY, false);
@@ -410,7 +420,31 @@ public final class DownloadsActivity extends Activity {
 
             LinearLayout buttons = new LinearLayout(this);
             buttons.setOrientation(LinearLayout.HORIZONTAL);
-            if (entry.exists) {
+            if (entry.exists && entry.isSubtitle()) {
+                Button open = Ui.buttonWithIcon(this, "Share",
+                        IconButton.SHARE);
+                open.setTag(entry.uri + ":share");
+                open.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        shareEntry(entry);
+                    }
+                });
+                buttons.addView(open);
+                if (firstPlay == null) {
+                    firstPlay = open;
+                }
+                Button deleteSub = Ui.buttonWithIcon(this, "Delete",
+                        IconButton.CLOSE);
+                deleteSub.setTag(entry.uri + ":delete");
+                deleteSub.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        confirmDelete(entry);
+                    }
+                });
+                addSpaced(buttons, deleteSub);
+            } else if (entry.exists) {
                 Button play = Ui.buttonWithIcon(this, "Play", IconButton.PLAY);
                 play.setTag(entry.uri + ":play");
                 play.setOnClickListener(new View.OnClickListener() {
@@ -530,6 +564,187 @@ public final class DownloadsActivity extends Activity {
         jobStatusView.setText((status == null ? "" : status)
                 + (queued > 0 ? "  (" + queued + " queued)" : ""));
         jobPauseButton.setText(paused ? "Resume" : "Pause");
+    }
+
+    /**
+     * Auto-download manager: opted-in channels with quality cap,
+     * on/off, remove, and a check-now that queues new uploads.
+     * Channels are added from Subscriptions > Manage or a video's
+     * long-press menu.
+     */
+    private void showAutoDownloadsDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(Ui.dialogBackground(this));
+        int pad = Ui.dp(this, 20);
+        box.setPadding(pad, pad, pad, pad);
+        box.addView(Ui.text(this, "Auto-download", 19, Ui.TEXT, true));
+        TextView note = Ui.text(this,
+                "New uploads from these channels download automatically "
+                        + "(checked every 6 hours and on app launch). "
+                        + "Add channels from Subscriptions > Manage.",
+                13, Ui.TEXT_SECONDARY, false);
+        LinearLayout.LayoutParams noteParams = wrap();
+        noteParams.setMargins(0, Ui.dp(this, 6), 0, Ui.dp(this, 4));
+        box.addView(note, noteParams);
+        java.util.List<io.github.shivytyahoo.youglidetube.lite.core
+                .AutoDownloads.Channel> channels = io.github.shivytyahoo
+                .youglidetube.lite.core.AutoDownloads.channels(this);
+        Button first = null;
+        if (channels.isEmpty()) {
+            box.addView(Ui.text(this, "No channels yet.", 14,
+                    Ui.TEXT_SECONDARY, false));
+        }
+        for (final io.github.shivytyahoo.youglidetube.lite.core
+                .AutoDownloads.Channel channel : channels) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setBackground(Ui.rounded(this, Ui.SURFACE, 12));
+            int rowPad = Ui.dp(this, 12);
+            row.setPadding(rowPad, rowPad, rowPad, rowPad);
+            LinearLayout.LayoutParams rowParams =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowParams.setMargins(0, Ui.dp(this, 10), 0, 0);
+            row.addView(Ui.text(this,
+                    channel.name.isEmpty() ? channel.id : channel.name,
+                    16, Ui.TEXT, true));
+            LinearLayout buttons = new LinearLayout(this);
+            buttons.setOrientation(LinearLayout.HORIZONTAL);
+            final Button toggle = Ui.button(this, "");
+            final Runnable refreshToggle = new Runnable() {
+                @Override
+                public void run() {
+                    toggle.setText(io.github.shivytyahoo.youglidetube
+                            .lite.core.AutoDownloads.isEnabled(
+                                    DownloadsActivity.this, channel.id)
+                            ? "On" : "Off");
+                }
+            };
+            refreshToggle.run();
+            buttons.addView(toggle);
+            if (first == null) {
+                first = toggle;
+            }
+            final Button quality = Ui.button(this, "");
+            final Runnable refreshQuality = new Runnable() {
+                @Override
+                public void run() {
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .AutoDownloads.Channel now = io.github
+                            .shivytyahoo.youglidetube.lite.core
+                            .AutoDownloads.find(
+                                    DownloadsActivity.this, channel.id);
+                    quality.setText("Up to "
+                            + (now == null ? channel.qualityCap
+                                    : now.qualityCap) + "p");
+                }
+            };
+            refreshQuality.run();
+            addSpaced(buttons, quality);
+            Button remove = Ui.button(this, "Remove");
+            addSpaced(buttons, remove);
+            LinearLayout.LayoutParams buttonsParams = wrap();
+            buttonsParams.setMargins(0, Ui.dp(this, 8), 0, 0);
+            row.addView(buttons, buttonsParams);
+            box.addView(row, rowParams);
+            toggle.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    boolean on = !io.github.shivytyahoo.youglidetube
+                            .lite.core.AutoDownloads.isEnabled(
+                                    DownloadsActivity.this, channel.id);
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .AutoDownloads.setEnabled(
+                                    DownloadsActivity.this, channel.id,
+                                    channel.name, on);
+                    refreshToggle.run();
+                }
+            });
+            quality.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    int[] caps = io.github.shivytyahoo.youglidetube.lite
+                            .core.AutoDownloads.QUALITY_CAPS;
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .AutoDownloads.Channel now = io.github
+                            .shivytyahoo.youglidetube.lite.core
+                            .AutoDownloads.find(
+                                    DownloadsActivity.this, channel.id);
+                    int current = now == null ? channel.qualityCap
+                            : now.qualityCap;
+                    int next = caps[0];
+                    for (int i = 0; i < caps.length; i++) {
+                        if (caps[i] == current) {
+                            next = caps[(i + 1) % caps.length];
+                            break;
+                        }
+                    }
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .AutoDownloads.setQualityCap(
+                                    DownloadsActivity.this, channel.id,
+                                    next);
+                    refreshQuality.run();
+                }
+            });
+            remove.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .AutoDownloads.remove(
+                                    DownloadsActivity.this, channel.id);
+                    row.setVisibility(View.GONE);
+                    Ui.safeToast(DownloadsActivity.this,
+                            "Auto-download removed for " + channel.name,
+                            Toast.LENGTH_SHORT);
+                }
+            });
+        }
+        Button checkNow = Ui.button(this, "Check now");
+        LinearLayout.LayoutParams checkParams =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        checkParams.setMargins(0, Ui.dp(this, 14), 0, 0);
+        box.addView(checkNow, checkParams);
+        if (first == null) {
+            first = checkNow;
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
+        scroll.addView(box);
+        final AlertDialog dialog = new AlertDialog.Builder(this)
+                .setView(scroll).create();
+        checkNow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeToast(DownloadsActivity.this,
+                        "Checking for new uploads...", Toast.LENGTH_SHORT);
+                io.github.shivytyahoo.youglidetube.lite.core
+                        .AutoDownloads.checkNow(DownloadsActivity.this,
+                                new io.github.shivytyahoo.youglidetube
+                                        .lite.core.AutoDownloads
+                                        .Callback() {
+                                    @Override
+                                    public void onDone(int queued,
+                                                       String message) {
+                                        Ui.safeToast(
+                                                DownloadsActivity.this,
+                                                message,
+                                                Toast.LENGTH_SHORT);
+                                        refresh();
+                                    }
+                                });
+            }
+        });
+        Ui.safeShow(DownloadsActivity.this, dialog);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(
+                    Ui.color(Color.TRANSPARENT));
+        }
+        first.requestFocus();
     }
 
     private void shareEntry(DownloadsStore.Entry entry) {

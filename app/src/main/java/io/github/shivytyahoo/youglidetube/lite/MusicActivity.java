@@ -64,6 +64,7 @@ import io.github.shivytyahoo.youglidetube.lite.core.History;
 import io.github.shivytyahoo.youglidetube.lite.core.Http;
 import io.github.shivytyahoo.youglidetube.lite.core.InnerTube;
 import io.github.shivytyahoo.youglidetube.lite.core.LyricsApi;
+import io.github.shivytyahoo.youglidetube.lite.core.MusicParity;
 import io.github.shivytyahoo.youglidetube.lite.core.Models.Page;
 import io.github.shivytyahoo.youglidetube.lite.core.Models.PlayerResult;
 import io.github.shivytyahoo.youglidetube.lite.core.Models.StreamFormat;
@@ -97,15 +98,21 @@ public final class MusicActivity extends Activity
     public static final String EXTRA_QUERY = "query";
 
     private static final int MAX_ITEMS = 120;
+    /**
+     * Browse chips load real YouTube Music shelves (WEB_REMIX browse);
+     * the last two are plain searches. The second column is the
+     * browse id for the first five and the search query after that.
+     */
     private static final String[][] CHIPS = {
-            {"Trending", "trending music videos"},
-            {"New releases", "new music videos 2026"},
-            {"Hindi hits", "hindi songs"},
-            {"English hits", "english pop songs"},
+            {"Home", MusicParity.BROWSE_HOME},
+            {"Explore", MusicParity.BROWSE_EXPLORE},
+            {"Charts", MusicParity.BROWSE_CHARTS},
+            {"New releases", MusicParity.BROWSE_NEW_RELEASES},
+            {"Moods", MusicParity.BROWSE_MOODS},
+            {"Hindi hits", "hindi hit songs"},
             {"Lo-fi", "lofi hip hop radio"},
-            {"Classical", "classical music"},
-            {"Workout", "workout music mix"},
     };
+    private static final int BROWSE_CHIPS = 5;
 
     /** Live instance so the watch page can silence music before playing. */
     private static MusicActivity instance;
@@ -186,11 +193,71 @@ public final class MusicActivity extends Activity
     private int clientAttempt;
     private long resumePositionMs;
     private boolean ended;
+    private long scrobbleStartMs;
+    private VideoItem scrobbleTrack;
     private boolean seeking;
     private LyricsApi.Lyrics lyrics;
     private boolean shuffleOn;
     private int repeatMode; // 0 off, 1 all, 2 one
     private boolean lyricsOn = true;
+    private boolean romaniseOn;
+    private android.animation.Animator artworkAnimator;
+    // Real music browse state: current page + back stack of pages
+    // (home -> artist -> album …), each frame caches its shelves.
+    private boolean browseMode = true;
+    private MusicParity.BrowsePage browsePage;
+    private final java.util.List<BrowseFrame> browseStack =
+            new ArrayList<BrowseFrame>();
+    private boolean recognitionResume;
+    private android.app.AlertDialog recognitionDialog;
+    private TextView recognitionStatus;
+
+    private static final class BrowseFrame {
+        final String browseId;
+        final String title;
+        MusicParity.BrowsePage page;
+
+        BrowseFrame(String browseId, String title) {
+            this.browseId = browseId;
+            this.title = title;
+        }
+    }
+
+    // Crossfade/gapless: a second audio-only player preloads the
+    // next song; volumes ramp equal-power, then it is promoted to
+    // the shared player and the old one is released by claimPlayer.
+    private ExoPlayer fadePlayer;
+    private DefaultTrackSelector fadeSelector;
+    private int preloadIndex = -1;
+    private VideoItem preloadItem;
+    private PlayerResult preloadResult;
+    private boolean preloadReady;
+    private boolean preloadResolving;
+    private int preloadGeneration;
+    private String preloadFailedId = "";
+    private boolean fading;
+    private long fadeStartMs;
+    private long fadeDurationMs;
+    // Screen-off crossfade/gapless driver: the visible tick stops
+    // in onPause, but a blend must still start while backgrounded.
+    private final Runnable backgroundFadeTick = new Runnable() {
+        @Override
+        public void run() {
+            if (player != null && current != null
+                    && player.isPlaying()) {
+                maybePreloadOrFade(
+                        Math.max(0, player.getCurrentPosition()),
+                        player.getDuration());
+                handler.postDelayed(this, 500);
+            }
+        }
+    };
+    private final Runnable fadeTick = new Runnable() {
+        @Override
+        public void run() {
+            stepFade();
+        }
+    };
     private IconButton shuffleButton;
     private IconButton repeatButton;
     private final Runnable sleepRunnable = new Runnable() {
@@ -198,6 +265,9 @@ public final class MusicActivity extends Activity
         public void run() {
             sleepDeadlineMs = 0;
             sleepAtEndOfSong = false;
+            // A blend in flight must not keep the next song playing
+            // past the sleep deadline.
+            cancelFadeAndPreload();
             if (player != null) {
                 player.pause();
             }
@@ -226,6 +296,9 @@ public final class MusicActivity extends Activity
         MusicActivity activity = instance;
         if (activity != null && activity.player != null
                 && activity.player.isPlaying()) {
+            if (activity.fading) {
+                activity.cancelFadeAndPreload();
+            }
             activity.player.pause();
             activity.updatePlayButton();
             activity.updateNotification(true);
@@ -247,6 +320,7 @@ public final class MusicActivity extends Activity
         shuffleOn = musicPrefs.getBoolean("shuffle", false);
         repeatMode = Math.max(0, Math.min(2,
                 musicPrefs.getInt("repeat", 0)));
+        romaniseOn = MusicParity.romaniseLyrics(this);
         audioCap = musicPrefs.contains("audio_cap")
                 ? musicPrefs.getInt("audio_cap", 0)
                 : capForDefaultQuality();
@@ -260,7 +334,7 @@ public final class MusicActivity extends Activity
         String query = getIntent().getStringExtra(EXTRA_QUERY);
         if (query == null || query.trim().isEmpty()) {
             selectChip(0);
-            loadSearch(chipQuery(0), false);
+            loadBrowse(MusicParity.BROWSE_HOME, "Music", false);
         } else {
             loadSearch(query.trim(), true);
         }
@@ -446,27 +520,10 @@ public final class MusicActivity extends Activity
                 @Override
                 public void onClick(View v) {
                     if (artists) {
-                        // An artist card opens the artist, never a
-                        // song at the artist's list position.
-                        if (item.channelId != null
-                                && !item.channelId.isEmpty()) {
-                            Intent intent = new Intent(
-                                    MusicActivity.this,
-                                    ChannelActivity.class);
-                            intent.putExtra(
-                                    ChannelActivity.EXTRA_CHANNEL_ID,
-                                    item.channelId);
-                            intent.putExtra(
-                                    ChannelActivity.EXTRA_CHANNEL_NAME,
-                                    item.channel);
-                            intent.putExtra(
-                                    ChannelActivity.EXTRA_CHANNEL_AVATAR,
-                                    item.channelAvatarUrl);
-                            startActivity(intent);
-                        } else {
-                            searchField.setText(item.channel);
-                            loadSearch(item.channel + " songs", true);
-                        }
+                        // An artist card opens the artist page,
+                        // never a song at the artist's position.
+                        openArtistPage(item.channelId, item.channel,
+                                item.channelAvatarUrl);
                         return;
                     }
                     playFromAdapter(item);
@@ -576,9 +633,10 @@ public final class MusicActivity extends Activity
         browseSpinner = new ProgressBar(this);
         browseSpinner.setVisibility(View.GONE);
         header.addView(browseSpinner);
-        int[] headerIcons = {IconButton.SEARCH, IconButton.BELL,
-                IconButton.SETTINGS};
-        String[] headerLabels = {"Search", "Notifications", "Settings"};
+        int[] headerIcons = {IconButton.AUDIO, IconButton.SEARCH,
+                IconButton.BELL, IconButton.SETTINGS};
+        String[] headerLabels = {"Recognize song", "Search",
+                "Notifications", "Settings"};
         for (int i = 0; i < headerIcons.length; i++) {
             final int index = i;
             IconButton icon = new IconButton(this, headerIcons[i],
@@ -590,8 +648,10 @@ public final class MusicActivity extends Activity
                 @Override
                 public void onClick(View v) {
                     if (index == 0) {
-                        searchField.requestFocus();
+                        startRecognition();
                     } else if (index == 1) {
+                        searchField.requestFocus();
+                    } else if (index == 2) {
                         startActivity(ExtrasActivity.intent(
                                 MusicActivity.this,
                                 ExtrasActivity.MODE_NOTIFICATIONS));
@@ -658,7 +718,13 @@ public final class MusicActivity extends Activity
                 public void onClick(View v) {
                     searchField.setText("");
                     selectChip(chipIndex);
-                    loadSearch(chipQuery(chipIndex), false);
+                    if (chipIndex < BROWSE_CHIPS) {
+                        browseStack.clear();
+                        loadBrowse(CHIPS[chipIndex][1],
+                                CHIPS[chipIndex][0], false);
+                    } else {
+                        loadSearch(chipQuery(chipIndex), false);
+                    }
                 }
             });
             chips.addView(button, chipParams);
@@ -684,7 +750,13 @@ public final class MusicActivity extends Activity
             @Override
             public void onClick(View v) {
                 retryButton.setVisibility(View.GONE);
-                loadSearch(currentQuery, searchMode);
+                if (browseMode && !browseStack.isEmpty()) {
+                    BrowseFrame frame = browseStack.get(
+                            browseStack.size() - 1);
+                    loadBrowse(frame.browseId, frame.title, false);
+                } else {
+                    loadSearch(currentQuery, searchMode);
+                }
             }
         });
         LinearLayout.LayoutParams retryParams = wrap();
@@ -743,7 +815,8 @@ public final class MusicActivity extends Activity
                         View child = shelvesScroll.getChildAt(0);
                         if (child != null && continuation != null
                                 && !loading && !loadingMore
-                                && adapter.getCount() < MAX_ITEMS
+                                && (browseMode
+                                        || adapter.getCount() < MAX_ITEMS)
                                 && y + shelvesScroll.getHeight()
                                         >= child.getHeight()
                                                 - Ui.dp(MusicActivity.this,
@@ -854,6 +927,9 @@ public final class MusicActivity extends Activity
             @Override
             public void onStopTrackingTouch(SeekBar bar) {
                 seeking = false;
+                if (fading) {
+                    cancelFadeAndPreload();
+                }
                 if (player != null && current != null) {
                     player.seekTo(bar.getProgress());
                 }
@@ -964,6 +1040,7 @@ public final class MusicActivity extends Activity
         }
         playerPanel.setVisibility(show ? View.VISIBLE : View.GONE);
         browsePanel.setVisibility(show ? View.GONE : View.VISIBLE);
+        refreshArtworkAnimation(player != null && player.isPlaying());
         if (show) {
             playButton.requestFocus();
         } else if (current != null) {
@@ -991,14 +1068,18 @@ public final class MusicActivity extends Activity
     }
 
     private String chipLabel(int index) {
-        if (index == 2) {
+        if (index == 5) {
             return Settings.languageName(Settings.appLanguage(this))
                     + " hits";
         }
         return CHIPS[index][0];
     }
 
-    /** Chip query in the user's language/country, not a fixed locale. */
+    /**
+     * Search query for the search chips, and the honest fallback
+     * query when a browse page cannot load (shelves then come from
+     * search and the status line says so).
+     */
     private String chipQuery(int index) {
         String language = Settings.languageName(
                 Settings.appLanguage(this));
@@ -1012,15 +1093,15 @@ public final class MusicActivity extends Activity
                         + java.util.Calendar.getInstance()
                                 .get(java.util.Calendar.YEAR);
             case 2:
-                return language + " hit songs";
+                return "top songs " + country + " chart";
             case 3:
-                return "english pop songs";
+                return "new music releases";
             case 4:
-                return "lofi hip hop radio";
+                return "mood music playlist";
             case 5:
-                return "classical music";
+                return language + " hit songs";
             default:
-                return "workout music mix";
+                return "lofi hip hop radio";
         }
     }
 
@@ -1068,6 +1149,7 @@ public final class MusicActivity extends Activity
     private void loadSearch(final String query, final boolean showList) {
         currentQuery = query;
         searchMode = showList;
+        browseMode = false;
         if (list != null && shelvesScroll != null) {
             list.setVisibility(showList ? View.VISIBLE : View.GONE);
             shelvesScroll.setVisibility(showList ? View.GONE
@@ -1149,7 +1231,480 @@ public final class MusicActivity extends Activity
         });
     }
 
+    // ------------------------------------------------- real music browse
+
+    /** Remote may be landed only from browse/search, never the player. */
+    private boolean mayFocusBrowse() {
+        return tv && (!initialLoadDone || getCurrentFocus() == null
+                || isDescendant(getCurrentFocus(), browsePanel));
+    }
+
+    /**
+     * Loads one YouTube Music browse page (home/explore/charts/
+     * moods, artist, album, playlist, mood tile) as real shelves.
+     * {@code push} stacks it for Back (artist/album from a card);
+     * chip loads replace the stack root. A failed top-level page
+     * falls back to search shelves and says so; a failed artist or
+     * album page shows its own error + Retry, never fake shelves.
+     */
+    private void loadBrowse(final String browseId, final String title,
+                            boolean push) {
+        browseMode = true;
+        searchMode = false;
+        if (list != null && shelvesScroll != null) {
+            list.setVisibility(View.GONE);
+            shelvesScroll.setVisibility(View.VISIBLE);
+        }
+        final BrowseFrame frame;
+        if (push || browseStack.isEmpty()) {
+            frame = new BrowseFrame(browseId, title);
+            browseStack.add(frame);
+        } else {
+            frame = new BrowseFrame(browseId, title);
+            browseStack.set(browseStack.size() - 1, frame);
+        }
+        if (frame.page != null) {
+            renderBrowsePage(frame);
+            return;
+        }
+        continuation = null;
+        loading = true;
+        final int generation = ++searchGeneration;
+        browseSpinner.setVisibility(View.VISIBLE);
+        statusText.setVisibility(View.GONE);
+        if (retryButton != null) {
+            retryButton.setVisibility(View.GONE);
+        }
+        MusicParity.browse(this, browseId, null,
+                new InnerTube.Callback<MusicParity.BrowsePage>() {
+                    @Override
+                    public void onResult(MusicParity.BrowsePage page) {
+                        if (isFinishing() || isDestroyed()
+                                || generation != searchGeneration) {
+                            return;
+                        }
+                        loading = false;
+                        browseSpinner.setVisibility(View.GONE);
+                        if (page.isEmpty()) {
+                            browseFailed(frame, generation,
+                                    "Music page came back empty.");
+                            return;
+                        }
+                        frame.page = page;
+                        renderBrowsePage(frame);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        if (isFinishing() || isDestroyed()
+                                || generation != searchGeneration) {
+                            return;
+                        }
+                        loading = false;
+                        browseSpinner.setVisibility(View.GONE);
+                        Diagnostics.log("Music browse failed "
+                                + browseId + ": " + message);
+                        browseFailed(frame, generation, message);
+                    }
+                });
+    }
+
+    private void browseFailed(BrowseFrame frame, int generation,
+                              String message) {
+        boolean topLevel = browseStack.size() <= 1
+                && frame.browseId.startsWith("FEmusic_");
+        boolean mayFocus = mayFocusBrowse();
+        initialLoadDone = true;
+        if (topLevel) {
+            // Honest fallback: search shelves, labelled as such.
+            int chip = selectedChip >= 0 && selectedChip < BROWSE_CHIPS
+                    ? selectedChip : 0;
+            loadSearch(chipQuery(chip), false);
+            showStatus("Music home unavailable right now - "
+                    + "showing search results instead.");
+            return;
+        }
+        showStatus("Could not load " + frame.title
+                + ". Check the connection and retry.");
+        if (retryButton != null) {
+            retryButton.setVisibility(View.VISIBLE);
+            if (mayFocus) {
+                retryButton.requestFocus();
+            }
+        }
+    }
+
+    /** Renders a loaded browse page: header (artist) + real shelves. */
+    private void renderBrowsePage(BrowseFrame frame) {
+        MusicParity.BrowsePage page = frame.page;
+        browsePage = page;
+        continuation = page.continuation;
+        java.util.List<VideoItem> songs = page.allSongs();
+        adapter.setItems(songs);
+        list.setFocusable(!songs.isEmpty());
+        buildParityShelves(page, frame.title);
+        if (shelvesScroll != null) {
+            shelvesScroll.scrollTo(0, 0);
+        }
+        boolean mayFocus = mayFocusBrowse();
+        initialLoadDone = true;
+        if (mayFocus && firstShelfCard != null) {
+            firstShelfCard.requestFocus();
+        }
+    }
+
+    /** Next shelf page of the current browse page, appended in place. */
+    private void loadMoreBrowse() {
+        final String token = continuation;
+        if (token == null || loading || loadingMore
+                || browseStack.isEmpty()) {
+            return;
+        }
+        final BrowseFrame frame = browseStack.get(browseStack.size() - 1);
+        if (frame.page == null) {
+            return;
+        }
+        continuation = null;
+        loadingMore = true;
+        final int generation = searchGeneration;
+        MusicParity.browse(this, frame.browseId, token,
+                new InnerTube.Callback<MusicParity.BrowsePage>() {
+                    @Override
+                    public void onResult(MusicParity.BrowsePage page) {
+                        if (isFinishing() || isDestroyed()
+                                || generation != searchGeneration) {
+                            return;
+                        }
+                        loadingMore = false;
+                        frame.page.shelves.addAll(page.shelves);
+                        frame.page.continuation = page.continuation;
+                        continuation = page.continuation;
+                        // Rebuild keeping focus card + scroll, like
+                        // the search load-more path does.
+                        View focus = getCurrentFocus();
+                        boolean shelfFocus = focus != null
+                                && isDescendant(focus, shelvesBox);
+                        final String focusId = shelfFocus
+                                && focus.getTag() instanceof String
+                                ? (String) focus.getTag() : null;
+                        final int focusOrdinal = shelfFocus
+                                ? shelfCardOrdinal(focus) : -1;
+                        final java.util.List<Integer> shelfScrollXs =
+                                shelfScrollPositions();
+                        final int scrollY = shelvesScroll == null ? 0
+                                : shelvesScroll.getScrollY();
+                        adapter.setItems(frame.page.allSongs());
+                        buildParityShelves(frame.page, frame.title);
+                        if (shelvesScroll != null) {
+                            shelvesScroll.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    shelvesScroll.scrollTo(0, scrollY);
+                                    restoreShelfScrolls(shelfScrollXs);
+                                    if (focusOrdinal >= 0) {
+                                        View card = shelfCardAt(
+                                                focusOrdinal, focusId);
+                                        if (card != null) {
+                                            card.requestFocus();
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        if (generation != searchGeneration) {
+                            return;
+                        }
+                        loadingMore = false;
+                        if (continuation == null) {
+                            continuation = token;
+                        }
+                    }
+                });
+    }
+
+    /** Artist page inside Music: header + the artist's own shelves. */
+    private void openArtistPage(String channelId, String name,
+                                String avatarUrl) {
+        if (channelId == null || channelId.isEmpty()) {
+            if (name != null && !name.isEmpty()) {
+                searchField.setText(name);
+                loadSearch(name + " songs", true);
+            } else {
+                toast("Artist page not available for this song");
+            }
+            return;
+        }
+        if (!wide) {
+            showPlayerPanel(false);
+        }
+        loadBrowse(channelId,
+                name == null || name.isEmpty() ? "Artist" : name, true);
+    }
+
+    private void buildParityShelves(MusicParity.BrowsePage page,
+                                    String frameTitle) {
+        if (shelvesBox == null) {
+            return;
+        }
+        firstShelfCard = null;
+        shelvesBox.removeAllViews();
+        if (page.artist) {
+            addArtistHeader(page);
+        } else if (page.title != null && !page.title.isEmpty()
+                && !page.title.equals(frameTitle)) {
+            TextView heading = Ui.text(this, page.title,
+                    tv ? 24 : 20, Ui.TEXT, true);
+            LinearLayout.LayoutParams params = wrap();
+            params.setMargins(0, Ui.dp(this, 14), 0, Ui.dp(this, 2));
+            shelvesBox.addView(heading, params);
+            if (!page.subtitle.isEmpty()) {
+                shelvesBox.addView(Ui.text(this, page.subtitle, 13,
+                        Ui.TEXT_SECONDARY, false));
+            }
+        }
+        for (MusicParity.Shelf shelf : page.shelves) {
+            addParityShelf(shelf);
+        }
+    }
+
+    /** Artist header: avatar, name, subscribers, play/shuffle/channel. */
+    private void addArtistHeader(final MusicParity.BrowsePage page) {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams headerParams = matchRow();
+        headerParams.setMargins(0, Ui.dp(this, 16), 0, Ui.dp(this, 6));
+        AvatarView avatar = new AvatarView(this);
+        avatar.setBlob(true);
+        avatar.setInitial(page.title);
+        header.addView(avatar, new LinearLayout.LayoutParams(
+                Ui.dp(this, 96), Ui.dp(this, 96)));
+        if (!page.avatarUrl.isEmpty()) {
+            ThumbLoader.get(this).load(avatar, page.avatarUrl,
+                    Ui.dp(this, 288));
+        }
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams textsParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textsParams.setMargins(Ui.dp(this, 16), 0, 0, 0);
+        TextView name = Ui.text(this,
+                page.title.isEmpty() ? "Artist" : page.title,
+                tv ? 28 : 24, Ui.TEXT, true);
+        name.setMaxLines(2);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        texts.addView(name);
+        if (!page.subtitle.isEmpty()) {
+            texts.addView(Ui.text(this, page.subtitle, 14,
+                    Ui.TEXT_SECONDARY, false));
+        }
+        header.addView(texts, textsParams);
+        shelvesBox.addView(header, headerParams);
+        if (!page.description.isEmpty()) {
+            TextView description = Ui.text(this, page.description, 14,
+                    Ui.TEXT_SECONDARY, false);
+            description.setMaxLines(3);
+            description.setEllipsize(
+                    android.text.TextUtils.TruncateAt.END);
+            shelvesBox.addView(description, matchRow());
+        }
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams actionsParams = matchRow();
+        actionsParams.setMargins(0, Ui.dp(this, 12), 0, 0);
+        final java.util.List<VideoItem> songs = page.allSongs();
+        Button play = Ui.buttonWithIcon(this, "Play",
+                IconButton.PLAY);
+        play.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (songs.isEmpty()) {
+                    toast("No songs on this artist page yet");
+                    return;
+                }
+                queue.clear();
+                queue.addAll(songs);
+                playAt(0);
+            }
+        });
+        actions.addView(play, wrap());
+        Button shuffle = Ui.buttonWithIcon(this, "Shuffle",
+                IconButton.SHUFFLE);
+        LinearLayout.LayoutParams shuffleParams = wrap();
+        shuffleParams.setMargins(Ui.dp(this, 10), 0, 0, 0);
+        shuffle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (songs.isEmpty()) {
+                    toast("No songs on this artist page yet");
+                    return;
+                }
+                shuffleOn = true;
+                shuffleHistory.clear();
+                shuffleHistoryAt = -1;
+                getSharedPreferences("music", MODE_PRIVATE).edit()
+                        .putBoolean("shuffle", true).apply();
+                applyShuffleRepeatButtons();
+                queue.clear();
+                queue.addAll(songs);
+                playAt((int) (Math.random() * songs.size()));
+            }
+        });
+        actions.addView(shuffle, shuffleParams);
+        Button channel = Ui.buttonWithIcon(this, "Channel",
+                IconButton.ACCOUNT);
+        LinearLayout.LayoutParams channelParams = wrap();
+        channelParams.setMargins(Ui.dp(this, 10), 0, 0, 0);
+        channel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent intent = new Intent(MusicActivity.this,
+                        ChannelActivity.class);
+                intent.putExtra(ChannelActivity.EXTRA_CHANNEL_ID,
+                        page.browseId);
+                intent.putExtra(ChannelActivity.EXTRA_CHANNEL_NAME,
+                        page.title);
+                intent.putExtra(ChannelActivity.EXTRA_CHANNEL_AVATAR,
+                        page.avatarUrl);
+                startActivity(intent);
+            }
+        });
+        actions.addView(channel, channelParams);
+        shelvesBox.addView(actions, actionsParams);
+        if (firstShelfCard == null) {
+            firstShelfCard = play;
+        }
+    }
+
+    /** One real shelf: server title, server grouping, mixed cards. */
+    private void addParityShelf(MusicParity.Shelf shelf) {
+        if (shelf.items.isEmpty()) {
+            return;
+        }
+        TextView heading = Ui.text(this,
+                shelf.title.isEmpty() ? "Songs" : shelf.title,
+                tv ? 20 : 17, Ui.TEXT, true);
+        LinearLayout.LayoutParams headingParams = wrap();
+        headingParams.setMargins(0, Ui.dp(this, 16), 0, 0);
+        shelvesBox.addView(heading, headingParams);
+        if (!shelf.subtitle.isEmpty()) {
+            shelvesBox.addView(Ui.text(this, shelf.subtitle, 13,
+                    Ui.TEXT_SECONDARY, false));
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        for (final MusicParity.Item item : shelf.items) {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setFocusable(true);
+            card.setClickable(true);
+            card.setBackground(Ui.focusableBackground(
+                    this, Color.TRANSPARENT, 14));
+            card.setPadding(Ui.dp(this, 6), Ui.dp(this, 6),
+                    Ui.dp(this, 6), Ui.dp(this, 6));
+            card.setTag(item.isSong() ? item.song.id : item.browseId);
+            card.setContentDescription(item.title
+                    + (item.subtitle.isEmpty() ? ""
+                            : ", " + item.subtitle));
+            if (firstShelfCard == null) {
+                firstShelfCard = card;
+            }
+            card.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (item.isSong()) {
+                        playFromAdapter(item.song);
+                    } else if (item.kind
+                            == MusicParity.Item.KIND_ARTIST) {
+                        openArtistPage(item.browseId, item.title,
+                                item.thumbUrl);
+                    } else if (!item.browseId.isEmpty()) {
+                        loadBrowse(item.browseId, item.title, true);
+                    } else {
+                        searchField.setText(item.title);
+                        loadSearch(item.title, true);
+                    }
+                }
+            });
+            boolean artistCard = item.kind
+                    == MusicParity.Item.KIND_ARTIST;
+            int artDp = artistCard ? 96 : 132;
+            if (artistCard) {
+                AvatarView avatar = new AvatarView(this);
+                avatar.setBlob(true);
+                avatar.setInitial(item.title);
+                card.addView(avatar, new LinearLayout.LayoutParams(
+                        Ui.dp(this, artDp), Ui.dp(this, artDp)));
+                if (!item.thumbUrl.isEmpty()) {
+                    ThumbLoader.get(this).load(avatar, item.thumbUrl,
+                            Ui.dp(this, 288));
+                }
+            } else {
+                ImageView art = new ImageView(this);
+                art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                art.setBackground(Ui.rounded(this, Ui.SURFACE, 12));
+                Ui.clipRounded(art, 12);
+                card.addView(art, new LinearLayout.LayoutParams(
+                        Ui.dp(this, artDp), Ui.dp(this, artDp)));
+                String thumb = item.thumbUrl;
+                if (thumb.isEmpty() && item.isSong()) {
+                    thumb = "https://i.ytimg.com/vi/" + item.song.id
+                            + "/hqdefault.jpg";
+                }
+                if (!thumb.isEmpty()) {
+                    ThumbLoader.get(this).load(art, thumb,
+                            Ui.dp(this, 396));
+                }
+            }
+            boolean playing = item.isSong() && current != null
+                    && item.song.id.equals(current.id);
+            TextView name = Ui.text(this,
+                    (playing ? "\u25B6 " : "") + item.title,
+                    13, Ui.TEXT, true);
+            name.setMaxLines(1);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            if (artistCard) {
+                name.setGravity(Gravity.CENTER);
+            }
+            card.addView(name, new LinearLayout.LayoutParams(
+                    Ui.dp(this, artDp),
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            String second = item.isSong()
+                    && !item.song.channel.isEmpty()
+                    ? item.song.channel : item.subtitle;
+            if (!second.isEmpty()) {
+                TextView subtitle = Ui.text(this, second, 12,
+                        Ui.TEXT_SECONDARY, false);
+                subtitle.setMaxLines(1);
+                subtitle.setEllipsize(
+                        android.text.TextUtils.TruncateAt.END);
+                if (artistCard) {
+                    subtitle.setGravity(Gravity.CENTER);
+                }
+                card.addView(subtitle, new LinearLayout.LayoutParams(
+                        Ui.dp(this, artDp),
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            LinearLayout.LayoutParams cardParams = wrap();
+            cardParams.setMargins(0, Ui.dp(this, 10), Ui.dp(this, 12), 0);
+            row.addView(card, cardParams);
+        }
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setFocusable(false);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.addView(row);
+        shelvesBox.addView(scroll);
+    }
+
     private void loadMore() {
+        if (browseMode) {
+            loadMoreBrowse();
+            return;
+        }
         final String token = continuation;
         continuation = null;
         loadingMore = true;
@@ -1335,22 +1890,29 @@ public final class MusicActivity extends Activity
     }
 
     private void applyAudioQuality() {
-        if (trackSelector == null) {
+        applyAudioQualityTo(trackSelector);
+        applyAudioQualityTo(fadeSelector);
+    }
+
+    private void applyAudioQualityTo(DefaultTrackSelector selector) {
+        if (selector == null) {
             return;
         }
-        trackSelector.setParameters(trackSelector.buildUponParameters()
+        selector.setParameters(selector.buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
                 .setMaxAudioBitrate(audioCap > 0 ? audioCap
                         : Integer.MAX_VALUE)
                 .build());
     }
 
-    private void buildPlayer() {
-        trackSelector = new DefaultTrackSelector(this);
-        // Audio only: the video track type is disabled, so the DASH
-        // source downloads no picture at all. The audio-quality cap
-        // rides the same selector.
-        applyAudioQuality();
+    /**
+     * One audio-only music player. The crossfade preload player is
+     * built exactly the same way (same load control, same segment
+     * fetching, video track disabled) so promoting it changes
+     * nothing about how the song is fetched or buffered.
+     */
+    private ExoPlayer newMusicPlayer(DefaultTrackSelector selector) {
+        applyAudioQualityTo(selector);
         int bufferMs = Math.max(15000, Math.min(120000,
                 Settings.bufferSeconds(this) * 1000));
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
@@ -1359,8 +1921,8 @@ public final class MusicActivity extends Activity
                 .setTargetBufferBytes(16 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build();
-        player = new ExoPlayer.Builder(this)
-                .setTrackSelector(trackSelector)
+        ExoPlayer created = new ExoPlayer.Builder(this)
+                .setTrackSelector(selector)
                 .setLoadControl(loadControl)
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
@@ -1370,66 +1932,174 @@ public final class MusicActivity extends Activity
                 .setSeekBackIncrementMs(10000)
                 .setSeekForwardIncrementMs(10000)
                 .build();
-        player.setPlaybackSpeed(Settings.playbackSpeed(this));
-        PlaybackService.claimPlayer(player, "music");
-        player.addListener(new Player.Listener() {
-            @Override
-            public void onPlaybackStateChanged(int state) {
+        created.setPlaybackSpeed(Settings.playbackSpeed(this));
+        return created;
+    }
+
+    /**
+     * The playing player's listener. It moves to the promoted
+     * crossfade player on promotion; the preload player carries
+     * {@link #fadeListener} until then, so a buffering preload can
+     * never drive the UI or the ended logic.
+     */
+    private final Player.Listener primaryListener = new Player.Listener() {
+        @Override
+        public void onPlaybackStateChanged(int state) {
+            if (playerSpinner != null) {
                 playerSpinner.setVisibility(
-                        state == Player.STATE_BUFFERING
+                        state == Player.STATE_BUFFERING && !fading
                                 ? View.VISIBLE : View.GONE);
-                if (state == Player.STATE_ENDED && !ended) {
-                    ended = true;
-                    if (sleepAtEndOfSong) {
-                        sleepRunnable.run();
-                    } else if (repeatMode == 2
-                            || Settings.autoplayNext(
-                                    MusicActivity.this)) {
-                        playNext();
-                    } else {
-                        // Autoplay off in Settings: stop at the end
-                        // of this song instead of rolling on.
-                        updatePlayButton();
-                        updateNotification(true);
-                    }
-                }
-                updatePlayButton();
-                updateNotification(false);
             }
-
-            @Override
-            public void onIsPlayingChanged(boolean isPlaying) {
-                updatePlayButton();
-                updateNotification(false);
-            }
-
-            @Override
-            public void onPlayerError(PlaybackException error) {
-                Diagnostics.log("Music playback error (client "
-                        + clientAttempt + "): " + error.getMessage());
-                if (current != null
-                        && clientAttempt + 1 < InnerTube.playerClientCount()) {
-                    resumePositionMs = Math.max(0, player.getCurrentPosition());
-                    startPlayback(current, clientAttempt + 1,
-                            playGeneration);
+            if (state == Player.STATE_ENDED && !ended) {
+                ended = true;
+                finishScrobble(player == null ? 0
+                        : player.getDuration());
+                if (fading) {
+                    // The next song is already audible; promote it
+                    // now instead of waiting out the fade tail.
+                    finishCrossfade();
+                } else if (sleepAtEndOfSong) {
+                    cancelFadeAndPreload();
+                    sleepRunnable.run();
+                } else if (preloadReady && MusicParity.gapless(
+                        MusicActivity.this)
+                        && MusicParity.crossfadeSeconds(
+                                MusicActivity.this) == 0
+                        && (repeatMode == 2 || Settings.autoplayNext(
+                                MusicActivity.this))) {
+                    // Gapless: next song was preloaded, switch now.
+                    promotePreloaded();
+                } else if (repeatMode == 2
+                        || Settings.autoplayNext(MusicActivity.this)) {
+                    playNext();
                 } else {
-                    playerSpinner.setVisibility(View.GONE);
-                    Ui.safeToast(MusicActivity.this, "This song could not be played.", android.widget.Toast.LENGTH_SHORT);
+                    // Autoplay off in Settings: stop at the end
+                    // of this song instead of rolling on.
+                    cancelFadeAndPreload();
                     updatePlayButton();
+                    updateNotification(true);
                 }
             }
-        });
+            updatePlayButton();
+            updateNotification(false);
+        }
+
+        @Override
+        public void onIsPlayingChanged(boolean isPlaying) {
+            updatePlayButton();
+            updateNotification(false);
+        }
+
+        @Override
+        public void onPlayerError(PlaybackException error) {
+            Diagnostics.log("Music playback error (client "
+                    + clientAttempt + "): " + error.getMessage());
+            if (fading && fadePlayer != null) {
+                // The dying track failed mid-blend; the next song
+                // is already playing, so just promote it.
+                finishCrossfade();
+                return;
+            }
+            if (current != null
+                    && clientAttempt + 1 < InnerTube.playerClientCount()) {
+                resumePositionMs = Math.max(0, player.getCurrentPosition());
+                startPlayback(current, clientAttempt + 1,
+                        playGeneration);
+            } else {
+                playerSpinner.setVisibility(View.GONE);
+                Ui.safeToast(MusicActivity.this, "This song could not be played.", android.widget.Toast.LENGTH_SHORT);
+                updatePlayButton();
+            }
+        }
+    };
+
+    /** Preload player's listener: readiness + honest abort on error. */
+    private final Player.Listener fadeListener = new Player.Listener() {
+        @Override
+        public void onPlaybackStateChanged(int state) {
+            if (state == Player.STATE_READY && !fading) {
+                preloadReady = true;
+            }
+            if (state == Player.STATE_ENDED && fading) {
+                finishCrossfade();
+            }
+        }
+
+        @Override
+        public void onPlayerError(PlaybackException error) {
+            Diagnostics.log("Music preload error: "
+                    + error.getMessage());
+            if (preloadItem != null) {
+                preloadFailedId = preloadItem.id;
+            }
+            // Abort cleanly: current song back to full volume, the
+            // normal ended path resolves the next song fresh.
+            cancelFadeAndPreload();
+        }
+    };
+
+    private void buildPlayer() {
+        trackSelector = new DefaultTrackSelector(this);
+        // Audio only: the video track type is disabled, so the DASH
+        // source downloads no picture at all. The audio-quality cap
+        // rides the same selector.
+        player = newMusicPlayer(trackSelector);
+        PlaybackService.claimPlayer(player, "music");
+        player.addListener(primaryListener);
+    }
+
+    /** Scrobble-finish for the outgoing track (both services). */
+    private void finishScrobble(long durationMs) {
+        if (scrobbleTrack == null || scrobbleStartMs <= 0) {
+            return;
+        }
+        long playedMs = System.currentTimeMillis() - scrobbleStartMs;
+        io.github.shivytyahoo.youglidetube.lite.core.SystemExtras
+                .onTrackFinished(this, scrobbleTrack.channel,
+                        scrobbleTrack.title, durationMs, playedMs);
+        String[] artistTitle = LyricsApi.artistAndTitle(
+                scrobbleTrack.title, scrobbleTrack.channel);
+        MusicParity.lastFmOnTrackFinished(this, artistTitle[0],
+                artistTitle[1], durationMs, playedMs);
+        scrobbleStartMs = 0;
     }
 
     private void playAt(int index) {
         if (index < 0 || index >= queue.size()) {
             return;
         }
+        long oldDurationMs = player == null ? 0 : player.getDuration();
+        // A fresh pick supersedes any preload/blend in flight.
+        cancelFadeAndPreload();
+        int generation = onTrackBecameCurrent(index, oldDurationMs);
+        playerSpinner.setVisibility(View.VISIBLE);
+        startPlayback(current, 0, generation);
+    }
+
+    /**
+     * Everything that happens when a track becomes current, shared
+     * by a fresh pick (playAt) and a crossfade/gapless promotion
+     * (the song is already playing on the promoted player).
+     * {@code oldDurationMs} is the outgoing track's duration,
+     * captured before any player swap. Returns the play generation.
+     */
+    private int onTrackBecameCurrent(int index, long oldDurationMs) {
+        finishScrobble(oldDurationMs);
         queueIndex = index;
         current = queue.get(index);
+        scrobbleTrack = current;
+        scrobbleStartMs = System.currentTimeMillis();
+        io.github.shivytyahoo.youglidetube.lite.core.SystemExtras
+                .onTrackStarted(this, current.channel, current.title, 0);
+        String[] artistTitle = LyricsApi.artistAndTitle(
+                current.title, current.channel);
+        MusicParity.lastFmOnTrackStarted(this, artistTitle[0],
+                artistTitle[1], 0);
         ended = false;
+        preloadFailedId = "";
         if (player != null) {
             player.setPlaybackSpeed(Settings.playbackSpeed(this));
+            player.setVolume(1f);
         }
         refreshRateButtons();
         refreshShelfNowPlaying();
@@ -1437,11 +2107,13 @@ public final class MusicActivity extends Activity
         final int generation = ++playGeneration;
         // Never two soundtracks at once: silence the watch page player.
         if (PlaybackService.player != null
+                && PlaybackService.player != player
                 && PlaybackService.player.isPlaying()) {
             PlaybackService.player.pause();
         }
         PlaybackService.controller = this;
         History.add(this, current);
+        io.github.shivytyahoo.youglidetube.lite.core.SystemExtras.notifyHistoryChanged(this);
         songTitle.setText(current.title);
         songChannel.setText(current.channel);
         nowPlayingText.setText(current.title);
@@ -1481,8 +2153,348 @@ public final class MusicActivity extends Activity
             // one Right away and media keys work anywhere.
             list.setSelection(index);
         }
-        playerSpinner.setVisibility(View.VISIBLE);
-        startPlayback(current, 0, generation);
+        return generation;
+    }
+
+    // ------------------------------------------------ crossfade/gapless
+
+    /** Next queue index for a plain advance, or -1 (shuffle/end). */
+    private int nextQueueIndex() {
+        if (shuffleOn || queue.isEmpty() || queueIndex < 0) {
+            return -1;
+        }
+        if (queueIndex + 1 < queue.size()) {
+            return queueIndex + 1;
+        }
+        return repeatMode == 1 ? 0 : -1;
+    }
+
+    /**
+     * Called from the progress tick: preload the next song early
+     * enough that resolving it never delays the transition, start
+     * the blend when the tail reaches the crossfade length, and
+     * switch gaplessly at the end when crossfade is off.
+     */
+    private void maybePreloadOrFade(long positionMs, long durationMs) {
+        if (player == null || current == null || fading
+                || !player.isPlaying() || durationMs <= 0
+                || sleepAtEndOfSong || repeatMode == 2) {
+            return;
+        }
+        int crossfadeSec = MusicParity.crossfadeSeconds(this);
+        boolean gapless = MusicParity.gapless(this);
+        if (crossfadeSec == 0 && !gapless) {
+            return;
+        }
+        int next = nextQueueIndex();
+        if (next < 0) {
+            return;
+        }
+        long remainingMs = durationMs - positionMs;
+        if (preloadReady && preloadIndex == next) {
+            if (crossfadeSec > 0
+                    && MusicParity.crossfadeOnAutoAdvance(this)
+                    && (Settings.autoplayNext(this) || repeatMode == 1)
+                    && remainingMs <= crossfadeSec * 1000L
+                    && remainingMs > 150) {
+                beginFade(remainingMs);
+            } else if (crossfadeSec == 0 && gapless
+                    && remainingMs <= 120
+                    && (Settings.autoplayNext(this) || repeatMode == 1)) {
+                promotePreloaded();
+            }
+            return;
+        }
+        if (preloadResolving || preloadIndex == next) {
+            return;
+        }
+        long leadMs = Math.max(25000L, crossfadeSec * 1000L + 20000L);
+        if (remainingMs > leadMs || positionMs < 8000L) {
+            // Never compete with the current song's own start-up
+            // buffering for bandwidth on a short track.
+            return;
+        }
+        VideoItem item = queue.get(next);
+        if (item.id.equals(preloadFailedId)
+                || item.id.equals(current.id)) {
+            return;
+        }
+        preloadNext(next, item);
+    }
+
+    /** Resolves + prepares the next song on the preload player. */
+    private void preloadNext(final int index, final VideoItem item) {
+        preloadResolving = true;
+        preloadIndex = index;
+        preloadItem = item;
+        preloadResult = null;
+        preloadReady = false;
+        final int generation = ++preloadGeneration;
+        final String forCurrentId = current == null ? "" : current.id;
+        InnerTube.player(item.id, 0,
+                new InnerTube.Callback<PlayerResult>() {
+                    @Override
+                    public void onResult(PlayerResult result) {
+                        if (generation != preloadGeneration
+                                || isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        preloadResolving = false;
+                        if (current == null
+                                || !forCurrentId.equals(current.id)) {
+                            clearPreloadState();
+                            return;
+                        }
+                        MediaSource source = buildMusicSource(result,
+                                item);
+                        if (source == null) {
+                            preloadFailedId = item.id;
+                            clearPreloadState();
+                            return;
+                        }
+                        preloadResult = result;
+                        ensureFadePlayer();
+                        fadePlayer.setVolume(0f);
+                        fadePlayer.setMediaSource(source);
+                        fadePlayer.prepare();
+                        fadePlayer.setPlayWhenReady(false);
+                        Diagnostics.log("Music preload ready-pending "
+                                + item.id);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        if (generation != preloadGeneration) {
+                            return;
+                        }
+                        preloadResolving = false;
+                        preloadFailedId = item.id;
+                        clearPreloadState();
+                        Diagnostics.log("Music preload failed: "
+                                + message);
+                    }
+                });
+    }
+
+    private void ensureFadePlayer() {
+        if (fadePlayer == null) {
+            fadeSelector = new DefaultTrackSelector(this);
+            fadePlayer = newMusicPlayer(fadeSelector);
+            fadePlayer.addListener(fadeListener);
+        }
+    }
+
+    private void clearPreloadState() {
+        preloadIndex = -1;
+        preloadItem = null;
+        preloadResult = null;
+        preloadReady = false;
+        preloadResolving = false;
+    }
+
+    /**
+     * Stops any blend/preload and restores the current song to full
+     * volume. The preload player is kept for reuse; it is only
+     * released on promotion (as the old primary) or destroy.
+     */
+    private void cancelFadeAndPreload() {
+        handler.removeCallbacks(fadeTick);
+        boolean wasFading = fading;
+        fading = false;
+        preloadGeneration++;
+        clearPreloadState();
+        if (fadePlayer != null) {
+            try {
+                fadePlayer.pause();
+                fadePlayer.stop();
+                fadePlayer.clearMediaItems();
+                fadePlayer.setVolume(0f);
+            } catch (Exception ignored) {
+            }
+        }
+        if (wasFading && player != null) {
+            player.setVolume(1f);
+        }
+    }
+
+    /** Starts the equal-power blend into the preloaded next song. */
+    private void beginFade(long durationMs) {
+        if (fading || !preloadReady || fadePlayer == null
+                || player == null) {
+            return;
+        }
+        fading = true;
+        fadeDurationMs = Math.max(300L, durationMs);
+        fadeStartMs = System.currentTimeMillis();
+        fadePlayer.setVolume(0f);
+        fadePlayer.setPlaybackSpeed(Settings.playbackSpeed(this));
+        fadePlayer.play();
+        Diagnostics.log("Music crossfade " + fadeDurationMs + "ms into "
+                + (preloadItem == null ? "?" : preloadItem.id));
+        handler.removeCallbacks(fadeTick);
+        handler.post(fadeTick);
+        updatePlayButton();
+    }
+
+    private void stepFade() {
+        if (!fading || player == null || fadePlayer == null) {
+            return;
+        }
+        double t = (System.currentTimeMillis() - fadeStartMs)
+                / (double) fadeDurationMs;
+        if (t >= 1.0) {
+            finishCrossfade();
+            return;
+        }
+        double angle = t * Math.PI / 2.0;
+        player.setVolume((float) Math.cos(angle));
+        fadePlayer.setVolume((float) Math.sin(angle));
+        handler.postDelayed(fadeTick, 50);
+    }
+
+    private void finishCrossfade() {
+        if (!fading) {
+            return;
+        }
+        handler.removeCallbacks(fadeTick);
+        fading = false;
+        promotePreloaded();
+    }
+
+    /**
+     * The preloaded player becomes the shared player: listeners
+     * move, claimPlayer releases the old primary, and the track
+     * bookkeeping runs exactly as for a fresh pick - except the
+     * song is already playing, so nothing re-resolves or restarts.
+     */
+    private void promotePreloaded() {
+        if (fadePlayer == null || preloadItem == null
+                || preloadIndex < 0) {
+            cancelFadeAndPreload();
+            return;
+        }
+        long oldDurationMs = player == null ? 0 : player.getDuration();
+        int index = preloadIndex;
+        PlayerResult result = preloadResult;
+        ExoPlayer oldPlayer = player;
+        player = fadePlayer;
+        trackSelector = fadeSelector;
+        fadePlayer = null;
+        fadeSelector = null;
+        clearPreloadState();
+        preloadGeneration++;
+        if (oldPlayer != null) {
+            oldPlayer.removeListener(primaryListener);
+        }
+        player.removeListener(fadeListener);
+        player.addListener(primaryListener);
+        player.setVolume(1f);
+        // Releases the old primary; the session/notification now
+        // follow the promoted player.
+        PlaybackService.claimPlayer(player, "music");
+        PlaybackService.controller = this;
+        int generation = onTrackBecameCurrent(index, oldDurationMs);
+        playerSpinner.setVisibility(View.GONE);
+        if (result != null) {
+            if (result.durationMs > 0) {
+                seekBar.setMax((int) Math.min(result.durationMs,
+                        Integer.MAX_VALUE));
+                seekBar.setKeyProgressIncrement((int) Math.max(1000,
+                        result.durationMs / 20));
+                durationText.setText(Ui.formatTime(result.durationMs));
+            }
+            fetchLyrics(current, result);
+        } else {
+            // Preload result missing (should not happen): lyrics
+            // still load by title/channel instead of spinning.
+            final VideoItem promoted = current;
+            final int gen = generation;
+            LyricsApi.fetch(promoted.title, promoted.channel, 0, gen,
+                    new LyricsApi.Callback() {
+                        @Override
+                        public void onResult(LyricsApi.Lyrics result) {
+                            if (isFinishing() || isDestroyed()
+                                    || gen != playGeneration) {
+                                return;
+                            }
+                            lyrics = result;
+                            lyricIndex = -2;
+                            showLyrics();
+                        }
+                    });
+        }
+        if (!player.isPlaying()) {
+            player.play();
+        }
+        reattachEqualizer();
+        updatePlayButton();
+        updateNotification(true);
+        Diagnostics.log("Music promoted preloaded track "
+                + current.id + " gen=" + generation);
+    }
+
+    /** Keeps an enabled equalizer on the promoted player's session. */
+    private void reattachEqualizer() {
+        if (equalizer == null || player == null) {
+            return;
+        }
+        try {
+            int session = player.getAudioSessionId();
+            if (equalizerSession == session) {
+                return;
+            }
+            boolean enabled = equalizer.getEnabled();
+            short bands = equalizer.getNumberOfBands();
+            short[] levels = new short[bands];
+            for (short band = 0; band < bands; band++) {
+                levels[band] = equalizer.getBandLevel(band);
+            }
+            equalizer.release();
+            equalizer = new android.media.audiofx.Equalizer(0, session);
+            equalizerSession = session;
+            for (short band = 0; band < bands
+                    && band < equalizer.getNumberOfBands(); band++) {
+                equalizer.setBandLevel(band, levels[band]);
+            }
+            equalizer.setEnabled(enabled);
+        } catch (Exception e) {
+            equalizer = null;
+            equalizerSession = -1;
+        }
+    }
+
+    /**
+     * The one music media source: DASH manifest (audio track only
+     * via the selector) or the smallest progressive stream. Fresh
+     * picks and crossfade preloads build it identically.
+     */
+    private MediaSource buildMusicSource(PlayerResult result,
+                                         VideoItem item) {
+        HttpDataSource.Factory httpFactory =
+                new SegmentHttpDataSource.Factory(result.clientUserAgent);
+        DashManifest manifest = DashBuilder.build(result);
+        if (manifest != null) {
+            return new DashMediaSource.Factory(httpFactory)
+                    .setLoadErrorHandlingPolicy(
+                            new io.github.shivytyahoo.youglidetube.lite
+                                    .core.FastFailLoadErrorPolicy())
+                    .createMediaSource(manifest,
+                            MediaItem.fromUri(Uri.parse(
+                                    "lite://music/" + item.id)));
+        }
+        if (!result.progressive.isEmpty()) {
+            StreamFormat smallest = null;
+            for (StreamFormat format : result.progressive) {
+                if (smallest == null
+                        || format.height < smallest.height) {
+                    smallest = format;
+                }
+            }
+            return new ProgressiveMediaSource.Factory(httpFactory)
+                    .createMediaSource(MediaItem.fromUri(
+                            Uri.parse(smallest.url)));
+        }
+        return null;
     }
 
     private void startPlayback(final VideoItem item, final int attempt,
@@ -1496,32 +2508,9 @@ public final class MusicActivity extends Activity
                         if (generation != playGeneration) {
                             return;
                         }
-                        HttpDataSource.Factory httpFactory =
-                                new SegmentHttpDataSource.Factory(result.clientUserAgent);
-                        DashManifest manifest = DashBuilder.build(result);
-                        MediaSource source;
-                        if (manifest != null) {
-                            source = new DashMediaSource.Factory(httpFactory)
-                            .setLoadErrorHandlingPolicy(new io.github.shivytyahoo.youglidetube.lite.core.FastFailLoadErrorPolicy())
-                                    .createMediaSource(manifest,
-                                            MediaItem.fromUri(Uri.parse(
-                                                    "lite://music/"
-                                                            + item.id)));
-                        } else if (!result.progressive.isEmpty()) {
-                            // No adaptive ladder: smallest progressive
-                            // stream, since only its audio is heard.
-                            StreamFormat smallest = null;
-                            for (StreamFormat format : result.progressive) {
-                                if (smallest == null
-                                        || format.height < smallest.height) {
-                                    smallest = format;
-                                }
-                            }
-                            source = new ProgressiveMediaSource
-                                    .Factory(httpFactory)
-                                    .createMediaSource(MediaItem.fromUri(
-                                            Uri.parse(smallest.url)));
-                        } else {
+                        MediaSource source =
+                                buildMusicSource(result, item);
+                        if (source == null) {
                             playbackFailed(item, attempt, generation,
                                     "No streams");
                             return;
@@ -1599,7 +2588,14 @@ public final class MusicActivity extends Activity
     }
 
     private void playNext() {
+        if (fading) {
+            // Next during a blend finishes the blend, not a skip
+            // past the song already fading in.
+            finishCrossfade();
+            return;
+        }
         if (repeatMode == 2 && current != null && ended) {
+            cancelFadeAndPreload();
             ended = false;
             player.seekTo(0);
             player.play();
@@ -1633,6 +2629,28 @@ public final class MusicActivity extends Activity
             playAt(next);
             return;
         }
+        int nextIndex = nextQueueIndex();
+        int crossfadeSec = MusicParity.crossfadeSeconds(this);
+        if (nextIndex >= 0 && preloadReady
+                && preloadIndex == nextIndex && player != null
+                && player.isPlaying() && !ended) {
+            if (crossfadeSec > 0
+                    && MusicParity.crossfadeOnManualSkip(this)) {
+                // Manual skip blends too, over the chosen length
+                // (or whatever tail is left, if shorter).
+                long remaining = player.getDuration() > 0
+                        ? player.getDuration()
+                                - player.getCurrentPosition()
+                        : crossfadeSec * 1000L;
+                beginFade(Math.min(crossfadeSec * 1000L,
+                        Math.max(300L, remaining)));
+                return;
+            }
+            if (crossfadeSec == 0 && MusicParity.gapless(this)) {
+                promotePreloaded();
+                return;
+            }
+        }
         if (queueIndex + 1 < queue.size()) {
             playAt(queueIndex + 1);
         } else if (repeatMode == 1 && !queue.isEmpty()) {
@@ -1644,6 +2662,9 @@ public final class MusicActivity extends Activity
     }
 
     private void playPrevious() {
+        if (fading) {
+            cancelFadeAndPreload();
+        }
         // Like most music players: restart first, then go back a song.
         if (player != null && player.getCurrentPosition() > 3000) {
             player.seekTo(0);
@@ -1674,6 +2695,11 @@ public final class MusicActivity extends Activity
             return;
         }
         if (player.isPlaying()) {
+            // Pausing mid-blend would strand two half-volume songs;
+            // cancel back to the current track, then pause it.
+            if (fading) {
+                cancelFadeAndPreload();
+            }
             player.pause();
         } else {
             if (ended) {
@@ -1688,8 +2714,34 @@ public final class MusicActivity extends Activity
 
     private void updatePlayButton() {
         boolean playing = player != null && player.isPlaying();
-        playButton.setIcon(playing ? IconButton.PAUSE : IconButton.PLAY);
-        playButton.setContentDescription(playing ? "Pause" : "Play");
+        if (playButton != null) {
+            playButton.setIcon(playing ? IconButton.PAUSE
+                    : IconButton.PLAY);
+            playButton.setContentDescription(playing ? "Pause" : "Play");
+        }
+        refreshArtworkAnimation(playing);
+    }
+
+    /**
+     * Ken Burns artwork drift: only while a song plays, the player
+     * panel is visible and the setting allows it. Any other state
+     * cancels it and restores the plain artwork - no hidden frames.
+     */
+    private void refreshArtworkAnimation(boolean playing) {
+        if (artworkView == null) {
+            return;
+        }
+        boolean visible = playerPanel != null
+                && playerPanel.getVisibility() == View.VISIBLE;
+        boolean wanted = playing && visible && current != null
+                && MusicParity.animatedArtwork(this) && !isFinishing();
+        if (wanted && artworkAnimator == null) {
+            artworkAnimator = MusicParity.kenBurns(artworkView);
+            artworkAnimator.start();
+        } else if (!wanted && artworkAnimator != null) {
+            MusicParity.stopKenBurns(artworkAnimator, artworkView);
+            artworkAnimator = null;
+        }
     }
 
     private void updateProgress() {
@@ -1719,6 +2771,7 @@ public final class MusicActivity extends Activity
             }
         }
         updateLyricHighlight(position);
+        maybePreloadOrFade(position, duration);
         if (System.currentTimeMillis() - lastNotificationMs > 5000) {
             updateNotification(false);
         }
@@ -1761,8 +2814,13 @@ public final class MusicActivity extends Activity
             return;
         }
         applyLyricsVisibility();
+        if (lyricsHeading != null) {
+            lyricsHeading.setText(romaniseOn
+                    ? "Lyrics (romanised)" : "Lyrics");
+        }
         for (final LyricsApi.Line line : lyrics.lines) {
-            TextView view = Ui.text(this, line.text.isEmpty() ? " " : line.text,
+            String shown = line.displayText(romaniseOn);
+            TextView view = Ui.text(this, shown.isEmpty() ? " " : shown,
                     tv ? 19 : 16, Ui.TEXT_SECONDARY, false);
             view.setPadding(0, Ui.dp(this, 5), 0, Ui.dp(this, 5));
             if (line.timeMs >= 0 && !tv) {
@@ -1908,6 +2966,18 @@ public final class MusicActivity extends Activity
                         lyricsOn = !lyricsOn;
                         applyLyricsVisibility();
                         toast(lyricsOn ? "Lyrics on" : "Lyrics off");
+                    }
+                });
+        addOption(row, IconButton.AUDIO, "Recognize",
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        startRecognition();
+                    }
+                });
+        addOption(row, IconButton.MORE_VERTICAL, "More",
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        showMusicMoreDialog();
                     }
                 });
         return scroll;
@@ -2507,6 +3577,517 @@ public final class MusicActivity extends Activity
         showDialog(dialog, toggle);
     }
 
+    // ------------------------------------------- parity settings/dialogs
+
+    /**
+     * Music parity settings in one reachable dialog (TV + phone):
+     * crossfade, gapless, lock-screen player, animated artwork,
+     * romanised lyrics, lyrics share card, recognition, Last.fm.
+     * Every row acts immediately and shows its real state.
+     */
+    private void showMusicMoreDialog() {
+        LinearLayout box = dialogBox("Music options");
+        final android.app.AlertDialog dialog =
+                new android.app.AlertDialog.Builder(this).setView(box)
+                        .create();
+        ScrollView scroll = dialogScroll(box);
+        LinearLayout inner = scrollBox(scroll);
+        View first = null;
+
+        if (!tv) {
+            addToggleRow(inner, "Lock-screen player",
+                    MusicParity.lockScreenPlayer(this),
+                    new ToggleAction() {
+                        @Override
+                        public boolean toggle() {
+                            boolean value = !MusicParity
+                                    .lockScreenPlayer(MusicActivity.this);
+                            MusicParity.setLockScreenPlayer(
+                                    MusicActivity.this, value);
+                            updateNotification(true);
+                            return value;
+                        }
+                    });
+            if (current != null && lockScreenDeclared()) {
+                Button lockScreen = Ui.buttonWithIcon(this,
+                        "Open lock-screen player", IconButton.PLAY);
+                lockScreen.setGravity(
+                        Gravity.CENTER_VERTICAL | Gravity.START);
+                lockScreen.setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                Ui.safeDismiss(dialog);
+                                startActivity(LockScreenActivity
+                                        .intent(MusicActivity.this));
+                            }
+                        });
+                inner.addView(lockScreen, dialogRowParams());
+            }
+        }
+        addToggleRow(inner, "Animated artwork",
+                MusicParity.animatedArtwork(this), new ToggleAction() {
+                    @Override
+                    public boolean toggle() {
+                        boolean value = !MusicParity.animatedArtwork(
+                                MusicActivity.this);
+                        MusicParity.setAnimatedArtwork(
+                                MusicActivity.this, value);
+                        refreshArtworkAnimation(player != null
+                                && player.isPlaying());
+                        return value;
+                    }
+                });
+        addToggleRow(inner, "Romanise lyrics", romaniseOn,
+                new ToggleAction() {
+                    @Override
+                    public boolean toggle() {
+                        romaniseOn = !romaniseOn;
+                        MusicParity.setRomaniseLyrics(
+                                MusicActivity.this, romaniseOn);
+                        if (lyrics != null) {
+                            lyricIndex = -2;
+                            showLyrics();
+                        }
+                        return romaniseOn;
+                    }
+                });
+
+        Button shareCard = Ui.buttonWithIcon(this,
+                "Share lyrics card", IconButton.SHARE);
+        shareCard.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        shareCard.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                shareLyricsCard();
+            }
+        });
+        inner.addView(shareCard, dialogRowParams());
+
+        Button recognize = Ui.buttonWithIcon(this,
+                "Recognize song playing nearby", IconButton.AUDIO);
+        recognize.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        recognize.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                startRecognition();
+            }
+        });
+        inner.addView(recognize, dialogRowParams());
+
+        Button lastFm = Ui.buttonWithIcon(this,
+                MusicParity.lastFmConfigured(this)
+                        ? "Last.fm: connected as "
+                                + MusicParity.lastFmUser(this)
+                        : "Last.fm scrobbling: connect",
+                IconButton.MUSIC);
+        lastFm.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        lastFm.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                showLastFmDialog();
+            }
+        });
+        inner.addView(lastFm, dialogRowParams());
+        showDialog(dialog, first);
+    }
+
+    private interface ToggleAction {
+        boolean toggle();
+    }
+
+    private void addToggleRow(LinearLayout inner, final String label,
+                              boolean initial,
+                              final ToggleAction action) {
+        final Button button = Ui.buttonWithIcon(this,
+                label + ": " + (initial ? "On" : "Off"),
+                IconButton.CHECK);
+        button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        button.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean value = action.toggle();
+                button.setText(label + ": " + (value ? "On" : "Off"));
+            }
+        });
+        inner.addView(button, dialogRowParams());
+    }
+
+    private boolean lockScreenDeclared() {
+        try {
+            getPackageManager().getActivityInfo(
+                    new android.content.ComponentName(this,
+                            LockScreenActivity.class), 0);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Lyrics card image share, with an honest text fallback. */
+    private void shareLyricsCard() {
+        if (needSong()) {
+            return;
+        }
+        if (lyrics == null || lyrics.isEmpty()) {
+            toast("No lyrics for this song yet");
+            return;
+        }
+        java.util.List<String> lines = new ArrayList<String>();
+        int start = lyricIndex >= 0 ? lyricIndex : 0;
+        for (int i = start; i < lyrics.lines.size()
+                && lines.size() < 6; i++) {
+            String text = lyrics.lines.get(i).displayText(romaniseOn);
+            if (!text.trim().isEmpty()) {
+                lines.add(text.trim());
+            }
+        }
+        if (lines.isEmpty()) {
+            toast("No lyrics lines to share");
+            return;
+        }
+        Bitmap card = MusicParity.lyricsShareCard(artwork,
+                current.title, current.channel, lines);
+        Intent share = MusicParity.lyricsCardShareIntent(this, card,
+                current.title);
+        if (share != null) {
+            startActivity(share);
+            return;
+        }
+        // Pre-Android-10 (or MediaStore refused): share the words.
+        StringBuilder text = new StringBuilder();
+        for (String line : lines) {
+            text.append(line).append('\n');
+        }
+        text.append("\n- ").append(current.title)
+                .append(" (").append(current.channel).append(")\n")
+                .append("https://youtu.be/").append(current.id);
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_TEXT, text.toString());
+        startActivity(Intent.createChooser(send, "Share lyrics"));
+        toast("Lyrics card image needs Android 10+; shared as text");
+    }
+
+    // -------------------------------------------------------- Last.fm
+
+    private EditText dialogField(LinearLayout inner, String hint,
+                                 String value, boolean password) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setHintTextColor(Ui.TEXT_SECONDARY);
+        field.setTextColor(Ui.TEXT);
+        field.setSingleLine(true);
+        field.setBackground(editTextBackground());
+        field.setPadding(Ui.dp(this, 14), Ui.dp(this, 10),
+                Ui.dp(this, 14), Ui.dp(this, 10));
+        field.setFocusable(true);
+        if (password) {
+            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                    | android.text.InputType
+                            .TYPE_TEXT_VARIATION_PASSWORD);
+        }
+        if (value != null && !value.isEmpty()) {
+            field.setText(value);
+        }
+        inner.addView(field, dialogRowParams());
+        return field;
+    }
+
+    /**
+     * Last.fm connect: the user's own API key/secret pair (none is
+     * bundled) + one sign-in. Only the session key is stored; the
+     * password is used for the sign-in call and never saved.
+     */
+    private void showLastFmDialog() {
+        LinearLayout box = dialogBox("Last.fm scrobbling");
+        final android.app.AlertDialog dialog =
+                new android.app.AlertDialog.Builder(this).setView(box)
+                        .create();
+        ScrollView scroll = dialogScroll(box);
+        LinearLayout inner = scrollBox(scroll);
+        boolean connected = MusicParity.lastFmConfigured(this);
+        TextView status = Ui.text(this, connected
+                ? "Connected as " + MusicParity.lastFmUser(this)
+                        + ". Songs scrobble beside ListenBrainz."
+                : "Create an API account at last.fm/api/account/create, "
+                        + "paste its key and secret, then sign in. "
+                        + "Your password is never stored.",
+                14, Ui.TEXT_SECONDARY, false);
+        LinearLayout.LayoutParams statusParams = wrap();
+        statusParams.setMargins(0, Ui.dp(this, 6), 0, Ui.dp(this, 8));
+        inner.addView(status, statusParams);
+        final EditText apiKey = dialogField(inner, "API key",
+                MusicParity.lastFmApiKey(this), false);
+        final EditText secret = dialogField(inner,
+                connected ? "Shared secret (blank keeps saved)"
+                        : "Shared secret", "", true);
+        final EditText user = dialogField(inner, "Last.fm user name",
+                MusicParity.lastFmUser(this), false);
+        final EditText password = dialogField(inner,
+                "Last.fm password (not stored)", "", true);
+        final Button connect = Ui.buttonWithIcon(this,
+                connected ? "Reconnect" : "Connect", IconButton.CHECK);
+        connect.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        connect.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String secretValue = secret.getText().toString().trim();
+                if (secretValue.isEmpty()
+                        && MusicParity.lastFmConfigured(
+                                MusicActivity.this)) {
+                    secretValue = getSharedPreferences(
+                            Settings.PREFS, MODE_PRIVATE)
+                            .getString(MusicParity.KEY_LASTFM_SECRET,
+                                    "");
+                }
+                connect.setEnabled(false);
+                connect.setText("Connecting…");
+                MusicParity.lastFmSignIn(MusicActivity.this,
+                        apiKey.getText().toString(), secretValue,
+                        user.getText().toString(),
+                        password.getText().toString(),
+                        new InnerTube.Callback<String>() {
+                            @Override
+                            public void onResult(String name) {
+                                if (isFinishing() || isDestroyed()) {
+                                    return;
+                                }
+                                Ui.safeDismiss(dialog);
+                                toast("Last.fm connected as " + name);
+                            }
+
+                            @Override
+                            public void onError(String message) {
+                                if (isFinishing() || isDestroyed()) {
+                                    return;
+                                }
+                                connect.setEnabled(true);
+                                connect.setText("Connect");
+                                toast(message);
+                            }
+                        });
+            }
+        });
+        inner.addView(connect, dialogRowParams());
+        if (connected) {
+            Button disconnect = Ui.buttonWithIcon(this,
+                    "Disconnect Last.fm", IconButton.CLOSE);
+            disconnect.setGravity(
+                    Gravity.CENTER_VERTICAL | Gravity.START);
+            disconnect.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    MusicParity.lastFmDisconnect(MusicActivity.this);
+                    Ui.safeDismiss(dialog);
+                    toast("Last.fm disconnected");
+                }
+            });
+            inner.addView(disconnect, dialogRowParams());
+        }
+        showDialog(dialog, apiKey);
+    }
+
+    // ----------------------------------------------------- recognition
+
+    private static final int REQUEST_RECORD_AUDIO = 78;
+
+    /**
+     * Recognize a song playing nearby: permission first, current
+     * playback paused so the mic hears the room, then 12s listen +
+     * identify with honest states at every step.
+     */
+    private void startRecognition() {
+        if (!getPackageManager().hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_MICROPHONE)) {
+            toast("No microphone on this device, so recognition "
+                    + "cannot listen here.");
+            return;
+        }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager
+                        .PERMISSION_GRANTED) {
+            requestPermissions(new String[]{
+                    android.Manifest.permission.RECORD_AUDIO},
+                    REQUEST_RECORD_AUDIO);
+            return;
+        }
+        recognitionResume = player != null && player.isPlaying();
+        if (recognitionResume) {
+            if (fading) {
+                cancelFadeAndPreload();
+            }
+            player.pause();
+            updatePlayButton();
+            updateNotification(true);
+        }
+        LinearLayout box = dialogBox("Recognize song");
+        recognitionStatus = Ui.text(this,
+                "Listening… play the song near the microphone.",
+                15, Ui.TEXT_SECONDARY, false);
+        LinearLayout.LayoutParams statusParams = wrap();
+        statusParams.setMargins(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+        box.addView(recognitionStatus, statusParams);
+        ProgressBar spinner = new ProgressBar(this);
+        box.addView(spinner, wrap());
+        final android.app.AlertDialog dialog =
+                new android.app.AlertDialog.Builder(this).setView(box)
+                        .setCancelable(false).create();
+        recognitionDialog = dialog;
+        Button cancel = Ui.buttonWithIcon(this, "Cancel",
+                IconButton.CLOSE);
+        cancel.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                MusicParity.cancelRecognition();
+            }
+        });
+        box.addView(cancel, dialogRowParams());
+        showDialog(dialog, cancel);
+        MusicParity.recognize(new MusicParity.RecognizeListener() {
+            @Override
+            public void onState(String state) {
+                if (recognitionStatus != null
+                        && recognitionDialog != null
+                        && recognitionDialog.isShowing()) {
+                    recognitionStatus.setText(state);
+                }
+            }
+
+            @Override
+            public void onResult(MusicParity.Recognized recognized) {
+                dismissRecognition();
+                showRecognizedDialog(recognized);
+            }
+
+            @Override
+            public void onError(String message) {
+                dismissRecognition();
+                resumeAfterRecognition();
+                toast(message);
+            }
+        });
+    }
+
+    private void dismissRecognition() {
+        if (recognitionDialog != null) {
+            Ui.safeDismiss(recognitionDialog);
+            recognitionDialog = null;
+        }
+        recognitionStatus = null;
+    }
+
+    private void resumeAfterRecognition() {
+        if (recognitionResume && player != null && current != null
+                && !player.isPlaying()) {
+            player.play();
+            updatePlayButton();
+            updateNotification(true);
+        }
+        recognitionResume = false;
+    }
+
+    private void showRecognizedDialog(
+            final MusicParity.Recognized recognized) {
+        LinearLayout box = dialogBox("Song recognized");
+        StringBuilder detail = new StringBuilder();
+        detail.append(recognized.title);
+        if (!recognized.artist.isEmpty()) {
+            detail.append("\n").append(recognized.artist);
+        }
+        if (!recognized.album.isEmpty()) {
+            detail.append("\nAlbum: ").append(recognized.album);
+        }
+        TextView text = Ui.text(this, detail.toString(), 16, Ui.TEXT,
+                false);
+        LinearLayout.LayoutParams textParams = wrap();
+        textParams.setMargins(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+        box.addView(text, textParams);
+        final android.app.AlertDialog dialog =
+                new android.app.AlertDialog.Builder(this).setView(box)
+                        .create();
+        Button play = Ui.buttonWithIcon(this, "Play song",
+                IconButton.PLAY);
+        play.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        play.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                recognitionResume = false;
+                if (!recognized.youtubeVideoId.isEmpty()) {
+                    queue.clear();
+                    queue.add(new VideoItem(recognized.youtubeVideoId,
+                            recognized.title, recognized.artist,
+                            "Recognized song", ""));
+                    playAt(0);
+                } else {
+                    String query = (recognized.artist + " "
+                            + recognized.title).trim();
+                    searchField.setText(query);
+                    loadSearch(query, true);
+                }
+            }
+        });
+        box.addView(play, dialogRowParams());
+        Button search = Ui.buttonWithIcon(this, "Search this song",
+                IconButton.SEARCH);
+        search.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        search.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                recognitionResume = false;
+                String query = (recognized.artist + " "
+                        + recognized.title).trim();
+                searchField.setText(query);
+                loadSearch(query, true);
+            }
+        });
+        box.addView(search, dialogRowParams());
+        Button close = Ui.buttonWithIcon(this, "Close",
+                IconButton.CLOSE);
+        close.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                resumeAfterRecognition();
+            }
+        });
+        box.addView(close, dialogRowParams());
+        dialog.setOnCancelListener(
+                new android.content.DialogInterface.OnCancelListener() {
+                    @Override
+                    public void onCancel(
+                            android.content.DialogInterface d) {
+                        resumeAfterRecognition();
+                    }
+                });
+        showDialog(dialog, play);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+                                           String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions,
+                grantResults);
+        if (requestCode == REQUEST_RECORD_AUDIO) {
+            if (grantResults.length > 0 && grantResults[0]
+                    == android.content.pm.PackageManager
+                            .PERMISSION_GRANTED) {
+                startRecognition();
+            } else {
+                toast("Microphone permission denied, so recognition "
+                        + "cannot listen.");
+            }
+        }
+    }
+
     private void showQualityDialog() {
         LinearLayout box = dialogBox("Audio quality");
         final android.app.AlertDialog dialog =
@@ -2546,14 +4127,8 @@ public final class MusicActivity extends Activity
         if (needSong()) {
             return;
         }
-        if (current.channelId == null || current.channelId.isEmpty()) {
-            toast("Artist page not available for this song");
-            return;
-        }
-        Intent intent = new Intent(this, ChannelActivity.class);
-        intent.putExtra(ChannelActivity.EXTRA_CHANNEL_ID, current.channelId);
-        intent.putExtra(ChannelActivity.EXTRA_CHANNEL_NAME, current.channel);
-        startActivity(intent);
+        openArtistPage(current.channelId, current.channel,
+                current.channelAvatarUrl);
     }
 
     private LinearLayout dialogBox(String title) {
@@ -2709,6 +4284,7 @@ public final class MusicActivity extends Activity
 
     @Override
     public void stopPressed() {
+        cancelFadeAndPreload();
         if (player != null) {
             player.pause();
         }
@@ -2817,6 +4393,25 @@ public final class MusicActivity extends Activity
             showPlayerPanel(false);
             return;
         }
+        if (browseMode && browseStack.size() > 1) {
+            // Back walks the browse stack (album -> artist -> home)
+            // from the cached shelves, no refetch.
+            browseStack.remove(browseStack.size() - 1);
+            BrowseFrame frame = browseStack.get(browseStack.size() - 1);
+            if (frame.page != null) {
+                searchMode = false;
+                if (list != null) {
+                    list.setVisibility(View.GONE);
+                }
+                if (shelvesScroll != null) {
+                    shelvesScroll.setVisibility(View.VISIBLE);
+                }
+                renderBrowsePage(frame);
+            } else {
+                loadBrowse(frame.browseId, frame.title, false);
+            }
+            return;
+        }
         if (tv && searchMode) {
             // Back from search results returns to the browse
             // shelves instead of leaving Music.
@@ -2824,7 +4419,8 @@ public final class MusicActivity extends Activity
             if (searchField != null) {
                 searchField.setText("");
             }
-            int chip = selectedChip >= 0 ? selectedChip : 0;
+            int chip = selectedChip >= 0 && selectedChip < BROWSE_CHIPS
+                    ? selectedChip : 0;
             selectChip(chip);
             if (list != null) {
                 list.setVisibility(View.GONE);
@@ -2832,10 +4428,8 @@ public final class MusicActivity extends Activity
             if (shelvesScroll != null) {
                 shelvesScroll.setVisibility(View.VISIBLE);
             }
-            if (firstShelfCard != null) {
-                firstShelfCard.requestFocus();
-            }
-            loadSearch(chipQuery(chip), false);
+            browseStack.clear();
+            loadBrowse(CHIPS[chip][1], CHIPS[chip][0], false);
             return;
         }
         super.onBackPressed();
@@ -2846,6 +4440,13 @@ public final class MusicActivity extends Activity
         super.onPause();
         // The 250ms tick only serves the visible screen.
         handler.removeCallbacks(tick);
+        MusicParity.stopKenBurns(artworkAnimator, artworkView);
+        artworkAnimator = null;
+        handler.removeCallbacks(backgroundFadeTick);
+        if (player != null && player.isPlaying()
+                && Settings.backgroundPlay(this)) {
+            handler.post(backgroundFadeTick);
+        }
         handler.removeCallbacks(tvSeekCommit);
         if (tvSeekTargetMs >= 0) {
             commitTvSeek();
@@ -2861,6 +4462,7 @@ public final class MusicActivity extends Activity
     @Override
     protected void onResume() {
         super.onResume();
+        handler.removeCallbacks(backgroundFadeTick);
         handler.removeCallbacks(tick);
         handler.post(tick);
         if (player != null) {
@@ -2885,6 +4487,10 @@ public final class MusicActivity extends Activity
         }
         wide = newWide;
         lastOrientation = newConfig.orientation;
+        // Artwork view is about to be replaced; its animator dies
+        // with it and refreshArtworkAnimation restarts on the new one.
+        MusicParity.stopKenBurns(artworkAnimator, artworkView);
+        artworkAnimator = null;
         boolean playerShowing = !wide && playerPanel != null
                 && playerPanel.getVisibility() == View.VISIBLE;
         View root = buildLayout();
@@ -2895,7 +4501,11 @@ public final class MusicActivity extends Activity
                     ? currentQuery : "");
         }
         refreshChips();
-        if (adapter.getCount() > 0) {
+        if (browseMode && browsePage != null
+                && !browseStack.isEmpty()) {
+            buildParityShelves(browsePage,
+                    browseStack.get(browseStack.size() - 1).title);
+        } else if (adapter.getCount() > 0) {
             java.util.List<VideoItem> all =
                     new java.util.ArrayList<VideoItem>();
             for (int i = 0; i < adapter.getCount(); i++) {
@@ -2957,6 +4567,17 @@ public final class MusicActivity extends Activity
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        MusicParity.cancelRecognition();
+        MusicParity.stopKenBurns(artworkAnimator, artworkView);
+        artworkAnimator = null;
+        if (fadePlayer != null) {
+            try {
+                fadePlayer.release();
+            } catch (Exception ignored) {
+            }
+            fadePlayer = null;
+            fadeSelector = null;
+        }
         if (equalizer != null) {
             equalizer.release();
             equalizer = null;

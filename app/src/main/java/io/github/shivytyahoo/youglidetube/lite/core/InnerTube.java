@@ -144,7 +144,7 @@ public final class InnerTube {
                             }
                         }
                         if (!page.videos.isEmpty()) {
-                            deliver(cb, page);
+                            deliver(cb, applyAiFilter(page));
                             return;
                         }
                         Diagnostics.log("Home signed feed empty, "
@@ -185,7 +185,7 @@ public final class InnerTube {
                                     "Could not load videos. Check the "
                                             + "connection and retry.");
                         }
-                        deliver(cb, page);
+                        deliver(cb, applyAiFilter(page));
                         return;
                     }
                     // Related to the most recent watch first, like a light
@@ -237,7 +237,7 @@ public final class InnerTube {
                     if (page.videos.isEmpty()) {
                         throw new IOException("No videos returned");
                     }
-                    deliver(cb, page);
+                    deliver(cb, applyAiFilter(page));
                 } catch (Exception e) {
                     deliverError(cb, e);
                 }
@@ -321,7 +321,7 @@ public final class InnerTube {
                             }
                         }
                     }
-                    deliver(cb, page);
+                    deliver(cb, applyAiFilter(page));
                 } catch (Exception e) {
                     deliverError(cb, e);
                 }
@@ -348,7 +348,7 @@ public final class InnerTube {
                     ChannelPage result = new ChannelPage();
                     result.info.id = channelId;
                     parseChannelHeader(root, result.info);
-                    Page page = parsePage(root);
+                    Page page = applyAiFilter(parsePage(root));
                     result.page.videos.addAll(page.videos);
                     result.page.continuation = page.continuation;
                     deliver(cb, result);
@@ -1124,14 +1124,38 @@ public final class InnerTube {
         if (write == null) {
             return;
         }
-        item.likeEndpointJson = write.likeEndpointJson;
-        item.unlikeEndpointJson = write.unlikeEndpointJson;
-        item.dislikeEndpointJson = write.dislikeEndpointJson;
-        item.undislikeEndpointJson = write.undislikeEndpointJson;
-        item.deleteEndpointJson = write.deleteEndpointJson;
-        item.createReplyParams = write.createReplyParams;
-        item.updateCommentParams = write.updateCommentParams;
-        item.updateReplyParams = write.updateReplyParams;
+        // Merge, never blank: a partial surface (vote commands but
+        // no menu, or the reverse) must not erase tokens another
+        // payload already bound to this row.
+        if (!write.likeEndpointJson.isEmpty()) {
+            item.likeEndpointJson = write.likeEndpointJson;
+        }
+        if (!write.unlikeEndpointJson.isEmpty()) {
+            item.unlikeEndpointJson = write.unlikeEndpointJson;
+        }
+        if (!write.dislikeEndpointJson.isEmpty()) {
+            item.dislikeEndpointJson = write.dislikeEndpointJson;
+        }
+        if (!write.undislikeEndpointJson.isEmpty()) {
+            item.undislikeEndpointJson = write.undislikeEndpointJson;
+        }
+        if (!write.deleteEndpointJson.isEmpty()) {
+            item.deleteEndpointJson = write.deleteEndpointJson;
+        }
+        if (!write.createReplyParams.isEmpty()) {
+            item.createReplyParams = write.createReplyParams;
+        }
+        if (!write.updateCommentParams.isEmpty()) {
+            item.updateCommentParams = write.updateCommentParams;
+        }
+        if (!write.updateReplyParams.isEmpty()) {
+            item.updateReplyParams = write.updateReplyParams;
+        }
+        if (!write.deleteEndpointJson.isEmpty()
+                || !write.updateCommentParams.isEmpty()
+                || !write.updateReplyParams.isEmpty()) {
+            item.isOwn = true;
+        }
         if (item.commentId.isEmpty()) {
             item.commentId = write.commentId;
         }
@@ -1770,14 +1794,14 @@ public final class InnerTube {
         } else {
             body.put("query", query);
         }
-        return parsePage(post("search", body));
+        return applyAiFilter(parsePage(post("search", body)));
     }
 
     private static Page nextPage(String videoId) throws Exception {
         JSONObject body = webBody();
         body.put("videoId", videoId);
         JSONObject root = post("next", body);
-        Page page = parsePage(root);
+        Page page = applyAiFilter(parsePage(root));
         page.meta = parseWatchMeta(root);
         return page;
     }
@@ -2163,7 +2187,61 @@ public final class InnerTube {
         Page page = new Page();
         Set<String> seen = new HashSet<String>();
         harvest(root, page, seen, 0);
+        // Stamp Made-with-AI / Auto-dubbed onto the meta line here,
+        // at the one harvest every surface shares (Home, Search,
+        // Channel, Up Next). Filtering itself is per-surface
+        // (applyAiFilter) so a post's shared video or a playlist the
+        // user opened on purpose is never silently dropped.
+        DiscoveryApi.annotateAi(root, page.videos);
         return page;
+    }
+
+    /**
+     * AI Filter for feed-shaped pages (Home/Search/Channel/Up Next/
+     * Subscriptions): drops positively AI-labelled cards when the
+     * switch is on, keeps everything else, continuation untouched so
+     * paging continues past a filtered page.
+     */
+    static Page applyAiFilter(Page page) {
+        if (page == null || page.videos.isEmpty()) {
+            return page;
+        }
+        List<VideoItem> kept = DiscoveryApi.filterAiCaptured(page.videos);
+        if (kept.size() != page.videos.size()) {
+            page.videos.clear();
+            page.videos.addAll(kept);
+        }
+        return page;
+    }
+
+    /**
+     * One Up Next continuation page through the shared harvest, so
+     * AI labels/filtering and renderer shapes match the first page.
+     * (PlaybackService still harvests its own background-advance
+     * continuation; that path needs the same filter there.)
+     */
+    public static void upNextContinuation(final String token,
+                                          final Callback<Page> cb) {
+        POOL.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject root;
+                    if (signedIn()) {
+                        JSONObject extra = new JSONObject();
+                        extra.put("continuation", token);
+                        root = signedPost("next", extra);
+                    } else {
+                        JSONObject body = webBody();
+                        body.put("continuation", token);
+                        root = post("next", body);
+                    }
+                    deliver(cb, applyAiFilter(parsePage(root)));
+                } catch (Exception e) {
+                    deliverError(cb, e);
+                }
+            }
+        });
     }
 
     private static void harvest(Object node, Page page, Set<String> seen, int depth) {

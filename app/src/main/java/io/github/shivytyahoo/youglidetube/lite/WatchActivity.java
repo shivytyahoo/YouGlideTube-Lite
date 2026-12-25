@@ -2957,18 +2957,21 @@ public final class WatchActivity extends Activity
     }
 
     private void showSpeedDialog() {
+        final float[] presets = io.github.shivytyahoo.youglidetube
+                .lite.core.Settings.speedPresets(this);
         List<String> labels = new ArrayList<String>();
-        int selected = 3;
-        for (int i = 0; i < SPEEDS.length; i++) {
-            labels.add(SPEEDS[i] == 1f ? "Normal (1x)" : SPEEDS[i] + "x");
-            if (SPEEDS[i] == speed) {
+        int selected = 0;
+        for (int i = 0; i < presets.length; i++) {
+            labels.add(presets[i] == 1f ? "Normal (1x)"
+                    : presets[i] + "x");
+            if (presets[i] == speed) {
                 selected = i;
             }
         }
         showListDialog("Playback speed", labels, selected, new ListChoice() {
             @Override
             public void onChosen(int position) {
-                speed = SPEEDS[position];
+                speed = presets[position];
                 PlaybackService.sessionSpeed = speed;
                 // Persist as the default for the next video/session.
                 io.github.shivytyahoo.youglidetube.lite.core.Settings

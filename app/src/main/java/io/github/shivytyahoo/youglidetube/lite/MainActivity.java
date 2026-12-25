@@ -157,6 +157,8 @@ public final class MainActivity extends Activity
     private View exploreButton;
     private boolean exploreBrowsing;
     private String searchDraft = "";
+    private java.util.List<VideoItem> lastSubsVideos =
+            new java.util.ArrayList<VideoItem>();
     private EditText searchDialogField;
 
     @Override
@@ -198,6 +200,13 @@ public final class MainActivity extends Activity
         handleIncomingIntent(getIntent());
         try {
             io.github.shivytyahoo.youglidetube.lite.core.NotificationsCheck
+                    .checkOnLaunch(this);
+        } catch (Exception ignored) {
+        }
+        try {
+            io.github.shivytyahoo.youglidetube.lite.core.AutoDownloads
+                    .schedule(this);
+            io.github.shivytyahoo.youglidetube.lite.core.AutoDownloads
                     .checkOnLaunch(this);
         } catch (Exception ignored) {
         }
@@ -250,6 +259,7 @@ public final class MainActivity extends Activity
 
     @Override
     protected void onPause() {
+        io.github.shivytyahoo.youglidetube.lite.core.FeedPreview.stop();
         miniHandler.removeCallbacks(miniTick);
         super.onPause();
     }
@@ -759,12 +769,18 @@ public final class MainActivity extends Activity
         final android.app.AlertDialog dialog =
                 new android.app.AlertDialog.Builder(this)
                         .setView(overflowScroll).create();
+        boolean previewsOn = io.github.shivytyahoo.youglidetube.lite
+                .core.FeedPreview.enabled(this);
         String[][] entries = {
                 {"Notifications", "Notifications"},
                 {"History", "History"}, {"Explore", "Explore"},
                 {"Downloads", "DownloadsActivity"},
                 {"Local media", "LocalMediaActivity"},
                 {"Explore+", "ExploreActivity"},
+                {previewsOn ? "Feed previews: On" : "Feed previews: Off",
+                        "FeedPreviews"},
+                {"SponsorBlock", "SponsorBlock"},
+                {"Cast remote", "CastRemote"},
                 {"Account", "Account"},
                 {"Settings", "SettingsActivity"}, {"About", "About"}};
         for (final String[] entry : entries) {
@@ -790,6 +806,19 @@ public final class MainActivity extends Activity
                         loadTopic("Trending", "trending videos today");
                     } else if ("About".equals(entry[1])) {
                         showAboutDialog();
+                    } else if ("FeedPreviews".equals(entry[1])) {
+                        boolean on = !io.github.shivytyahoo.youglidetube
+                                .lite.core.FeedPreview.enabled(
+                                        MainActivity.this);
+                        io.github.shivytyahoo.youglidetube.lite.core
+                                .FeedPreview.setEnabled(
+                                        MainActivity.this, on);
+                        toast(on ? "Feed previews on (muted)"
+                                : "Feed previews off");
+                    } else if ("SponsorBlock".equals(entry[1])) {
+                        showSponsorBlockDialog();
+                    } else if ("CastRemote".equals(entry[1])) {
+                        showCastRemoteDialog();
                     } else {
                         openScreen(entry[1]);
                     }
@@ -884,14 +913,29 @@ public final class MainActivity extends Activity
         bar.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
                 Ui.dp(this, 8), Ui.dp(this, 6));
         bottomNavButtons.clear();
-        String[][] items = {
-                {"Home", null}, {"Shorts", "ShortsActivity"},
-                {"Music", "MusicActivity"},
-                {"Library", "LibraryActivity"},
-                {"Subs", "Subscriptions"}};
-        int[] icons = {IconButton.HOME, IconButton.SHORTS,
-                IconButton.MUSIC, IconButton.LIBRARY,
-                IconButton.SUBSCRIPTIONS};
+        java.util.Map<String, String[]> byId =
+                new java.util.HashMap<String, String[]>();
+        byId.put("home", new String[]{"Home", null});
+        byId.put("shorts", new String[]{"Shorts", "ShortsActivity"});
+        byId.put("music", new String[]{"Music", "MusicActivity"});
+        byId.put("library", new String[]{"Library", "LibraryActivity"});
+        byId.put("subs", new String[]{"Subs", "Subscriptions"});
+        java.util.Map<String, Integer> iconById =
+                new java.util.HashMap<String, Integer>();
+        iconById.put("home", IconButton.HOME);
+        iconById.put("shorts", IconButton.SHORTS);
+        iconById.put("music", IconButton.MUSIC);
+        iconById.put("library", IconButton.LIBRARY);
+        iconById.put("subs", IconButton.SUBSCRIPTIONS);
+        String[] order =
+                io.github.shivytyahoo.youglidetube.lite.core.Settings
+                        .navOrder(this);
+        String[][] items = new String[order.length][];
+        int[] icons = new int[order.length];
+        for (int i = 0; i < order.length; i++) {
+            items[i] = byId.get(order[i]);
+            icons[i] = iconById.get(order[i]);
+        }
         for (int i = 0; i < items.length; i++) {
             final String[] item = items[i];
             IconButton button = new IconButton(this, icons[i], item[0]);
@@ -901,7 +945,7 @@ public final class MainActivity extends Activity
                     ? item[0] : item[1].replace("Activity", ""));
             button.setFlat(true);
             button.setGlyphFraction(0.52f);
-            button.setSelectedState(i == 0);
+            button.setSelectedState(item[1] == null);
             button.setTag(item[0]);
             bottomNavButtons.add(button);
             button.setOnClickListener(new View.OnClickListener() {
@@ -1169,7 +1213,39 @@ public final class MainActivity extends Activity
         grid.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                io.github.shivytyahoo.youglidetube.lite.core.FeedPreview
+                        .stop();
                 openVideo(adapter.getItem(position));
+            }
+        });
+        // Feed previews: TV follows D-pad selection, phone follows
+        // the top card once scrolling settles; any scroll stops it.
+        grid.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+                    @Override
+                    public void onItemSelected(AdapterView<?> parent,
+                                               View view, int position,
+                                               long id) {
+                        if (tv) {
+                            schedulePreview(position);
+                        }
+                    }
+
+                    @Override
+                    public void onNothingSelected(AdapterView<?> parent) {
+                        io.github.shivytyahoo.youglidetube.lite.core
+                                .FeedPreview.stop();
+                    }
+                });
+        grid.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                if (!hasFocus) {
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .FeedPreview.stop();
+                } else if (tv) {
+                    schedulePreview(grid.getSelectedItemPosition());
+                }
             }
         });
         grid.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
@@ -1183,6 +1259,15 @@ public final class MainActivity extends Activity
         grid.setOnScrollListener(new AbsListView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(AbsListView view, int scrollState) {
+                if (scrollState != AbsListView.OnScrollListener
+                        .SCROLL_STATE_IDLE) {
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .FeedPreview.stop();
+                } else if (!tv) {
+                    schedulePreview(view.getFirstVisiblePosition());
+                } else {
+                    schedulePreview(grid.getSelectedItemPosition());
+                }
             }
 
             @Override
@@ -1249,6 +1334,28 @@ public final class MainActivity extends Activity
         return area;
     }
 
+    private void schedulePreview(int position) {
+        if (position < 0 || adapter == null
+                || position >= adapter.getCount()
+                || !io.github.shivytyahoo.youglidetube.lite.core
+                        .FeedPreview.enabled(this)
+                || PlaybackService.miniActive) {
+            return;
+        }
+        final int target = position;
+        grid.post(new Runnable() {
+            @Override
+            public void run() {
+                TextureView surface = adapter.previewSurface(grid, target);
+                if (surface != null) {
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .FeedPreview.schedule(MainActivity.this,
+                                    surface, adapter.getItem(target));
+                }
+            }
+        });
+    }
+
     private int defaultGridColumns() {
         int widthDp = getResources().getConfiguration().screenWidthDp;
         if (tv) {
@@ -1287,6 +1394,9 @@ public final class MainActivity extends Activity
         if ("Account+".equals(label) || "Sign in".equals(label)) return IconButton.ACCOUNT;
         if ("Settings".equals(label)) return IconButton.SETTINGS;
         if ("About".equals(label)) return IconButton.INFO;
+        if (label.startsWith("Feed previews")) return IconButton.PLAY;
+        if ("SponsorBlock".equals(label)) return IconButton.FILTER;
+        if ("Cast remote".equals(label)) return IconButton.CAST;
         return IconButton.PLAY;
     }
 
@@ -1958,6 +2068,7 @@ public final class MainActivity extends Activity
             View firstChild = grid.getChildAt(0);
             cachedHomeScrollTop = firstChild == null ? 0 : firstChild.getTop();
         }
+        io.github.shivytyahoo.youglidetube.lite.core.FeedPreview.stop();
         mode = newMode;
         if (newMode != MODE_SEARCH) {
             topicBrowsing = false;
@@ -2058,6 +2169,36 @@ public final class MainActivity extends Activity
             }
         });
         titleRow.addView(collapse);
+        Button manage = Ui.button(this, "Manage");
+        manage.setTextSize(12);
+        manage.setMinHeight(Ui.dp(this, 32));
+        manage.setMinimumHeight(Ui.dp(this, 32));
+        manage.setPadding(Ui.dp(this, 12), Ui.dp(this, 4),
+                Ui.dp(this, 12), Ui.dp(this, 4));
+        manage.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showManageSubscriptions();
+            }
+        });
+        LinearLayout.LayoutParams manageParams = wrap();
+        manageParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+        titleRow.addView(manage, manageParams);
+        Button sort = Ui.button(this, "Sort: " + subsSortLabel());
+        sort.setTextSize(12);
+        sort.setMinHeight(Ui.dp(this, 32));
+        sort.setMinimumHeight(Ui.dp(this, 32));
+        sort.setPadding(Ui.dp(this, 12), Ui.dp(this, 4),
+                Ui.dp(this, 12), Ui.dp(this, 4));
+        sort.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                cycleSubsSort();
+            }
+        });
+        LinearLayout.LayoutParams sortParams = wrap();
+        sortParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+        titleRow.addView(sort, sortParams);
         IconButton gridToggle = iconOnlyButton(IconButton.LIBRARY,
                 "Grid view");
         gridToggle.setOnClickListener(new View.OnClickListener() {
@@ -2308,12 +2449,682 @@ public final class MainActivity extends Activity
         }
     }
 
+    // ------------------------------------------- parity dialogs (#33/#59/#61/#65/#76/#96)
+
+    private LinearLayout dialogBox(String title) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(Ui.dialogBackground(this));
+        int pad = Ui.dp(this, 20);
+        box.setPadding(pad, pad, pad, pad);
+        box.addView(Ui.text(this, title, 19, Ui.TEXT, true));
+        return box;
+    }
+
+    private android.app.AlertDialog showBoxDialog(LinearLayout box,
+                                                  Button firstFocus) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
+        scroll.addView(box);
+        android.app.AlertDialog dialog =
+                new android.app.AlertDialog.Builder(this).setView(scroll)
+                        .create();
+        Ui.safeShow(MainActivity.this, dialog);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(
+                    Ui.color(Color.TRANSPARENT));
+        }
+        if (firstFocus != null) {
+            firstFocus.requestFocus();
+        }
+        return dialog;
+    }
+
+    private Button dialogButton(LinearLayout box, String label) {
+        Button button = Ui.button(this, label);
+        button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, Ui.dp(this, 8), 0, 0);
+        box.addView(button, params);
+        return button;
+    }
+
+    /** SponsorBlock master + per-category skip choices. */
+    private void showSponsorBlockDialog() {
+        final LinearLayout box = dialogBox("SponsorBlock");
+        TextView note = Ui.text(this,
+                "Choose which segment types are skipped automatically.",
+                13, Ui.TEXT_SECONDARY, false);
+        LinearLayout.LayoutParams noteParams = wrap();
+        noteParams.setMargins(0, Ui.dp(this, 6), 0, Ui.dp(this, 4));
+        box.addView(note, noteParams);
+        final Button master = dialogButton(box, "");
+        final Runnable refreshMaster = new Runnable() {
+            @Override
+            public void run() {
+                master.setText("SponsorBlock: "
+                        + (io.github.shivytyahoo.youglidetube.lite.core
+                                .Settings.sponsorBlockEnabled(
+                                        MainActivity.this)
+                                ? "On" : "Off"));
+            }
+        };
+        refreshMaster.run();
+        master.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                io.github.shivytyahoo.youglidetube.lite.core.Settings
+                        .setSponsorBlockEnabled(MainActivity.this,
+                                !io.github.shivytyahoo.youglidetube.lite
+                                        .core.Settings
+                                        .sponsorBlockEnabled(
+                                                MainActivity.this));
+                refreshMaster.run();
+            }
+        });
+        for (final String category : io.github.shivytyahoo.youglidetube
+                .lite.core.SponsorBlockApi.CATEGORIES) {
+            final Button button = dialogButton(box, "");
+            final Runnable refresh = new Runnable() {
+                @Override
+                public void run() {
+                    button.setText(io.github.shivytyahoo.youglidetube
+                            .lite.core.SponsorBlockApi.labelFor(category)
+                            + ": " + (io.github.shivytyahoo.youglidetube
+                                    .lite.core.SponsorBlockApi
+                                    .categoryEnabled(MainActivity.this,
+                                            category) ? "Skip" : "Keep"));
+                }
+            };
+            refresh.run();
+            button.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    boolean on = io.github.shivytyahoo.youglidetube.lite
+                            .core.SponsorBlockApi.categoryEnabled(
+                                    MainActivity.this, category);
+                    boolean done = io.github.shivytyahoo.youglidetube
+                            .lite.core.SponsorBlockApi.setCategoryEnabled(
+                                    MainActivity.this, category, !on);
+                    if (!done) {
+                        toast("Keep at least one category, or turn "
+                                + "SponsorBlock off above");
+                    }
+                    refresh.run();
+                }
+            });
+        }
+        showBoxDialog(box, master);
+    }
+
+    /** Submit a SponsorBlock segment for a video (start/end seconds). */
+    private void showSubmitSegmentDialog(final VideoItem item) {
+        final LinearLayout box = dialogBox("Submit SponsorBlock segment");
+        TextView note = Ui.text(this, item.title, 13,
+                Ui.TEXT_SECONDARY, false);
+        note.setMaxLines(2);
+        box.addView(note);
+        final EditText startField = segmentField("Start (seconds)");
+        final EditText endField = segmentField("End (seconds)");
+        box.addView(startField);
+        box.addView(endField);
+        final String[] category = {"sponsor"};
+        final Button categoryButton = dialogButton(box, "");
+        final Runnable refreshCategory = new Runnable() {
+            @Override
+            public void run() {
+                categoryButton.setText("Category: "
+                        + io.github.shivytyahoo.youglidetube.lite.core
+                                .SponsorBlockApi.labelFor(category[0]));
+            }
+        };
+        refreshCategory.run();
+        categoryButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String[] all = io.github.shivytyahoo.youglidetube.lite
+                        .core.SponsorBlockApi.CATEGORIES;
+                int index = 0;
+                for (int i = 0; i < all.length; i++) {
+                    if (all[i].equals(category[0])) {
+                        index = i;
+                    }
+                }
+                // exclusive_access is a whole-video label, not a range.
+                do {
+                    index = (index + 1) % all.length;
+                } while ("exclusive_access".equals(all[index]));
+                category[0] = all[index];
+                refreshCategory.run();
+            }
+        });
+        final Button submit = dialogButton(box, "Submit segment");
+        final android.app.AlertDialog dialog = showBoxDialog(box, null);
+        submit.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                long startMs = parseSeconds(startField.getText().toString());
+                long endMs = parseSeconds(endField.getText().toString());
+                if (startMs < 0 || endMs <= startMs) {
+                    toast("Enter start and end seconds (end after start)");
+                    return;
+                }
+                Ui.safeDismiss(dialog);
+                io.github.shivytyahoo.youglidetube.lite.core
+                        .SponsorBlockApi.submitSegment(MainActivity.this,
+                                item.id, startMs, endMs, category[0],
+                                item.durationMs,
+                                new io.github.shivytyahoo.youglidetube
+                                        .lite.core.SponsorBlockApi
+                                        .Callback<String>() {
+                                    @Override
+                                    public void onResult(String uuid) {
+                                        toast("Segment submitted. "
+                                                + "Thank you!");
+                                    }
+
+                                    @Override
+                                    public void onError(String message) {
+                                        toast(message);
+                                    }
+                                });
+            }
+        });
+        startField.requestFocus();
+    }
+
+    private EditText segmentField(String hint) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setHintTextColor(Ui.TEXT_SECONDARY);
+        field.setTextColor(Ui.TEXT);
+        field.setSingleLine(true);
+        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
+                | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        field.setBackground(Ui.focusableBackground(this, Ui.SURFACE, 12));
+        field.setPadding(Ui.dp(this, 14), Ui.dp(this, 10),
+                Ui.dp(this, 14), Ui.dp(this, 10));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                Ui.dp(this, tv ? 420 : 280),
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, Ui.dp(this, 12), 0, 0);
+        field.setLayoutParams(params);
+        return field;
+    }
+
+    private static long parseSeconds(String text) {
+        try {
+            return Math.round(Double.parseDouble(text.trim()) * 1000);
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** DLNA cast remote: play/pause, seek, volume, mute, stop, status. */
+    private void showCastRemoteDialog() {
+        final io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                .CastState state = io.github.shivytyahoo.youglidetube
+                .lite.core.CastDlna.currentState();
+        final LinearLayout box = dialogBox("Cast remote");
+        final TextView status = Ui.text(this, "", 14,
+                Ui.TEXT_SECONDARY, false);
+        LinearLayout.LayoutParams statusParams = wrap();
+        statusParams.setMargins(0, Ui.dp(this, 8), 0, Ui.dp(this, 4));
+        box.addView(status, statusParams);
+        if (state == null || state.device == null) {
+            status.setText("Nothing is casting right now. Start a cast "
+                    + "from a video's player, then control it here.\n\n"
+                    + io.github.shivytyahoo.youglidetube.lite.core
+                            .CastDlna.CHROMECAST_NOTE);
+            Button discover = dialogButton(box, "Find DLNA TVs");
+            final android.app.AlertDialog dialog =
+                    showBoxDialog(box, discover);
+            discover.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    status.setText("Searching your Wi-Fi...");
+                    io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                            .discover(MainActivity.this, 3000,
+                                    new io.github.shivytyahoo.youglidetube
+                                            .lite.core.CastDlna.Callback<
+                                            java.util.List<io.github
+                                                    .shivytyahoo
+                                                    .youglidetube.lite
+                                                    .core.CastDlna
+                                                    .Device>>() {
+                                        @Override
+                                        public void onResult(java.util
+                                                .List<io.github.shivytyahoo
+                                                .youglidetube.lite.core
+                                                .CastDlna.Device> devices) {
+                                            if (devices.isEmpty()) {
+                                                status.setText("No DLNA "
+                                                        + "TVs found on "
+                                                        + "this Wi-Fi.\n\n"
+                                                        + io.github
+                                                                .shivytyahoo
+                                                                .youglidetube
+                                                                .lite.core
+                                                                .CastDlna
+                                                                .CHROMECAST_NOTE);
+                                                return;
+                                            }
+                                            StringBuilder sb =
+                                                    new StringBuilder(
+                                                            "Found:\n");
+                                            for (io.github.shivytyahoo
+                                                    .youglidetube.lite
+                                                    .core.CastDlna.Device d
+                                                    : devices) {
+                                                sb.append("- ")
+                                                        .append(d.name)
+                                                        .append('\n');
+                                            }
+                                            sb.append("\nOpen a video and "
+                                                    + "tap Cast to play "
+                                                    + "on one.");
+                                            status.setText(sb.toString());
+                                        }
+
+                                        @Override
+                                        public void onError(String message) {
+                                            status.setText(message);
+                                        }
+                                    });
+                }
+            });
+            return;
+        }
+        final io.github.shivytyahoo.youglidetube.lite.core.CastDlna.Device
+                device = state.device;
+        status.setText(state.title + "\nOn " + device.name);
+        final Button playPause = dialogButton(box,
+                state.playing ? "Pause" : "Play");
+        playPause.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                        .CastState now = io.github.shivytyahoo
+                        .youglidetube.lite.core.CastDlna.currentState();
+                boolean playing = now != null && now.playing;
+                io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                        .Callback<Boolean> cb = castCallback(status,
+                                playPause);
+                if (playing) {
+                    io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                            .pause(device, cb);
+                } else {
+                    io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                            .resume(device, cb);
+                }
+            }
+        });
+        Button back = dialogButton(box, "Back 10 seconds");
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                        .seekRelative(device, -10000,
+                                castCallback(status, playPause));
+            }
+        });
+        Button forward = dialogButton(box, "Forward 10 seconds");
+        forward.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                        .seekRelative(device, 10000,
+                                castCallback(status, playPause));
+            }
+        });
+        Button volumeDown = dialogButton(box, "Volume down");
+        volumeDown.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                changeCastVolume(device, -5, status, playPause);
+            }
+        });
+        Button volumeUp = dialogButton(box, "Volume up");
+        volumeUp.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                changeCastVolume(device, 5, status, playPause);
+            }
+        });
+        final boolean[] muted = {false};
+        final Button mute = dialogButton(box, "Mute");
+        mute.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                muted[0] = !muted[0];
+                mute.setText(muted[0] ? "Unmute" : "Mute");
+                io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                        .setMute(device, muted[0],
+                                castCallback(status, playPause));
+            }
+        });
+        Button refresh = dialogButton(box, "Refresh status");
+        refresh.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                refreshCastStatus(device, status, playPause);
+            }
+        });
+        Button stop = dialogButton(box, "Stop casting");
+        final android.app.AlertDialog dialog = showBoxDialog(box, playPause);
+        stop.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                        .stop(device, castCallback(status, playPause));
+                Ui.safeDismiss(dialog);
+                toast("Casting stopped");
+            }
+        });
+        refreshCastStatus(device, status, playPause);
+    }
+
+    private io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+            .Callback<Boolean> castCallback(final TextView status,
+                                            final Button playPause) {
+        return new io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                .Callback<Boolean>() {
+            @Override
+            public void onResult(Boolean ok) {
+                io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                        .CastState now = io.github.shivytyahoo
+                        .youglidetube.lite.core.CastDlna.currentState();
+                if (now != null) {
+                    playPause.setText(now.playing ? "Pause" : "Play");
+                    refreshCastStatus(now.device, status, playPause);
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                toast(message);
+            }
+        };
+    }
+
+    private void refreshCastStatus(
+            io.github.shivytyahoo.youglidetube.lite.core.CastDlna.Device
+                    device, final TextView status,
+            final Button playPause) {
+        io.github.shivytyahoo.youglidetube.lite.core.CastDlna.status(
+                device, new io.github.shivytyahoo.youglidetube.lite.core
+                        .CastDlna.Callback<io.github.shivytyahoo
+                        .youglidetube.lite.core.CastDlna.Status>() {
+                    @Override
+                    public void onResult(io.github.shivytyahoo
+                            .youglidetube.lite.core.CastDlna.Status s) {
+                        io.github.shivytyahoo.youglidetube.lite.core
+                                .CastDlna.CastState now = io.github
+                                .shivytyahoo.youglidetube.lite.core
+                                .CastDlna.currentState();
+                        String title = now == null ? "" : now.title;
+                        StringBuilder sb = new StringBuilder(title);
+                        sb.append("\n").append(s.transportState.isEmpty()
+                                ? (s.playing ? "PLAYING" : "PAUSED")
+                                : s.transportState);
+                        if (s.positionMs >= 0) {
+                            sb.append("  ").append(clockText(s.positionMs));
+                            if (s.durationMs > 0) {
+                                sb.append(" / ")
+                                        .append(clockText(s.durationMs));
+                            }
+                        }
+                        if (s.volume >= 0) {
+                            sb.append("\nVolume ").append(s.volume);
+                        }
+                        status.setText(sb.toString());
+                        playPause.setText(s.playing ? "Pause" : "Play");
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        status.setText(message);
+                    }
+                });
+    }
+
+    private void changeCastVolume(
+            final io.github.shivytyahoo.youglidetube.lite.core.CastDlna
+                    .Device device, final int delta,
+            final TextView status, final Button playPause) {
+        io.github.shivytyahoo.youglidetube.lite.core.CastDlna.getVolume(
+                device, new io.github.shivytyahoo.youglidetube.lite.core
+                        .CastDlna.Callback<Integer>() {
+                    @Override
+                    public void onResult(Integer volume) {
+                        int next = Math.max(0, Math.min(100,
+                                (volume == null || volume < 0
+                                        ? 50 : volume) + delta));
+                        io.github.shivytyahoo.youglidetube.lite.core
+                                .CastDlna.setVolume(device, next,
+                                        castCallback(status, playPause));
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        toast("This TV does not take volume control");
+                    }
+                });
+    }
+
+    private static String clockText(long ms) {
+        long total = Math.max(0, ms / 1000);
+        long h = total / 3600;
+        long m = (total % 3600) / 60;
+        long sec = total % 60;
+        return h > 0
+                ? String.format(java.util.Locale.US, "%d:%02d:%02d",
+                        h, m, sec)
+                : String.format(java.util.Locale.US, "%d:%02d", m, sec);
+    }
+
+    /**
+     * Download with options: quality, several audio languages muxed
+     * into one MP4, and a subtitle .srt beside it.
+     */
+    private void showDownloadOptions(final VideoItem item) {
+        toast("Loading download options...");
+        io.github.shivytyahoo.youglidetube.lite.core.InnerTube.extractAll(
+                item.id, new InnerTube.Callback<io.github.shivytyahoo
+                        .youglidetube.lite.core.Models.PlayerResult>() {
+                    @Override
+                    public void onResult(io.github.shivytyahoo
+                            .youglidetube.lite.core.Models.PlayerResult
+                            result) {
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        showDownloadOptionsDialog(item, result);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        toast("Could not load streams. " + message);
+                    }
+                });
+    }
+
+    private void showDownloadOptionsDialog(
+            final VideoItem item,
+            final io.github.shivytyahoo.youglidetube.lite.core.Models
+                    .PlayerResult result) {
+        final java.util.List<io.github.shivytyahoo.youglidetube.lite.core
+                .Models.StreamFormat> ladder = io.github.shivytyahoo
+                .youglidetube.lite.core.Downloader.downloadLadder(result);
+        final java.util.List<io.github.shivytyahoo.youglidetube.lite.core
+                .Models.StreamFormat> audios = io.github.shivytyahoo
+                .youglidetube.lite.core.DownloadsStore
+                .audioOptions(result);
+        if (ladder.isEmpty() && audios.isEmpty()) {
+            toast("No downloadable stream for this video");
+            return;
+        }
+        final LinearLayout box = dialogBox("Download");
+        TextView note = Ui.text(this, item.title, 13,
+                Ui.TEXT_SECONDARY, false);
+        note.setMaxLines(2);
+        box.addView(note);
+        final int[] qualityIndex = {0};
+        // Default to 720p-ish instead of the heaviest rung.
+        for (int i = 0; i < ladder.size(); i++) {
+            if (ladder.get(i).height <= 720) {
+                qualityIndex[0] = i;
+                break;
+            }
+        }
+        final Button quality = dialogButton(box, "");
+        final Runnable refreshQuality = new Runnable() {
+            @Override
+            public void run() {
+                quality.setText("Quality: " + (ladder.isEmpty()
+                        ? "Audio only"
+                        : io.github.shivytyahoo.youglidetube.lite.core
+                                .Downloader.qualityLabel(
+                                        ladder.get(qualityIndex[0]))));
+            }
+        };
+        refreshQuality.run();
+        quality.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!ladder.isEmpty()) {
+                    qualityIndex[0] =
+                            (qualityIndex[0] + 1) % ladder.size();
+                    refreshQuality.run();
+                }
+            }
+        });
+        final java.util.Set<io.github.shivytyahoo.youglidetube.lite.core
+                .Models.StreamFormat> chosenAudios =
+                new java.util.LinkedHashSet<io.github.shivytyahoo
+                        .youglidetube.lite.core.Models.StreamFormat>();
+        if (!audios.isEmpty()) {
+            chosenAudios.add(audios.get(0));
+        }
+        for (final io.github.shivytyahoo.youglidetube.lite.core.Models
+                .StreamFormat audio : audios) {
+            final Button button = dialogButton(box, "");
+            final Runnable refresh = new Runnable() {
+                @Override
+                public void run() {
+                    String label = audio.audioLabel == null
+                            || audio.audioLabel.isEmpty()
+                            ? "Audio" : audio.audioLabel;
+                    button.setText("Audio " + label + ": "
+                            + (chosenAudios.contains(audio)
+                                    ? "Included" : "Off"));
+                }
+            };
+            refresh.run();
+            button.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (chosenAudios.contains(audio)) {
+                        if (chosenAudios.size() <= 1
+                                && !ladder.isEmpty()
+                                && !ladder.get(qualityIndex[0]).hasAudio) {
+                            toast("Keep at least one audio language");
+                            return;
+                        }
+                        chosenAudios.remove(audio);
+                    } else {
+                        chosenAudios.add(audio);
+                    }
+                    refresh.run();
+                }
+            });
+        }
+        final int[] subtitleIndex = {-1};
+        final Button subtitle = dialogButton(box, "");
+        final Runnable refreshSubtitle = new Runnable() {
+            @Override
+            public void run() {
+                subtitle.setText("Subtitles file: "
+                        + (subtitleIndex[0] < 0
+                                || result.captions.isEmpty()
+                                ? "Off"
+                                : captionLabel(result.captions.get(
+                                        subtitleIndex[0])) + " (.srt)"));
+            }
+        };
+        refreshSubtitle.run();
+        subtitle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (result.captions.isEmpty()) {
+                    toast("No subtitle tracks for this video");
+                    return;
+                }
+                subtitleIndex[0]++;
+                if (subtitleIndex[0] >= result.captions.size()) {
+                    subtitleIndex[0] = -1;
+                }
+                refreshSubtitle.run();
+            }
+        });
+        final Button start = dialogButton(box, "Start download");
+        final android.app.AlertDialog dialog = showBoxDialog(box, quality);
+        start.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Ui.safeDismiss(dialog);
+                io.github.shivytyahoo.youglidetube.lite.core.Models
+                        .StreamFormat video = ladder.isEmpty() ? null
+                        : ladder.get(qualityIndex[0]);
+                java.util.List<io.github.shivytyahoo.youglidetube.lite
+                        .core.Models.StreamFormat> chosen =
+                        new java.util.ArrayList<io.github.shivytyahoo
+                                .youglidetube.lite.core.Models
+                                .StreamFormat>(chosenAudios);
+                io.github.shivytyahoo.youglidetube.lite.core.Models
+                        .CaptionTrack track = subtitleIndex[0] >= 0
+                        && subtitleIndex[0] < result.captions.size()
+                        ? result.captions.get(subtitleIndex[0]) : null;
+                boolean started = io.github.shivytyahoo.youglidetube
+                        .lite.core.Downloader.startMulti(
+                                MainActivity.this, item.id,
+                                result.title == null
+                                        || result.title.isEmpty()
+                                        ? item.title : result.title,
+                                video, chosen, track);
+                toast(started ? "Download started"
+                        : "Download could not start");
+            }
+        });
+    }
+
+    private static String captionLabel(io.github.shivytyahoo.youglidetube
+            .lite.core.Models.CaptionTrack track) {
+        String name = track.name == null ? "" : track.name;
+        if (!name.isEmpty()) {
+            return name + (track.autoGenerated ? " (auto)" : "");
+        }
+        return track.languageCode == null ? "Subtitles"
+                : track.languageCode;
+    }
+
     private void showVideoMenu(final VideoItem item) {
         java.util.List<String> labels = new java.util.ArrayList<String>();
         labels.add("Play next");
         labels.add("Add to queue");
         labels.add("Watch Later");
         labels.add("Save to playlist");
+        labels.add("Download with options");
+        if (!item.channelId.isEmpty()) {
+            labels.add(io.github.shivytyahoo.youglidetube.lite.core
+                    .AutoDownloads.isEnabled(this, item.channelId)
+                    ? "Auto-download channel: On"
+                    : "Auto-download channel: Off");
+        }
+        labels.add("Submit SponsorBlock segment");
         labels.add("Open channel");
         if (mode == MODE_HISTORY) {
             labels.add("Remove from history");
@@ -2367,6 +3178,25 @@ public final class MainActivity extends Activity
                                 : "Removed from Watch Later");
                     } else if ("Save to playlist".equals(label)) {
                         showSaveToPlaylist(item);
+                    } else if ("Download with options".equals(label)) {
+                        showDownloadOptions(item);
+                    } else if (label.startsWith(
+                            "Auto-download channel")) {
+                        boolean on = !io.github.shivytyahoo.youglidetube
+                                .lite.core.AutoDownloads.isEnabled(
+                                        MainActivity.this,
+                                        item.channelId);
+                        io.github.shivytyahoo.youglidetube.lite.core
+                                .AutoDownloads.setEnabled(
+                                        MainActivity.this,
+                                        item.channelId, item.channel, on);
+                        toast(on ? "New uploads from " + item.channel
+                                        + " will download automatically"
+                                : "Auto-download off for "
+                                        + item.channel);
+                    } else if ("Submit SponsorBlock segment"
+                            .equals(label)) {
+                        showSubmitSegmentDialog(item);
                     } else if ("Remove from history".equals(label)) {
                         removeHistoryItem(item);
                     } else if (!item.channelId.isEmpty()) {
@@ -2453,6 +3283,25 @@ public final class MainActivity extends Activity
                 showNewPlaylistName(item);
             }
         });
+        if (auth.signedIn()) {
+            Button createServer = Ui.buttonWithIcon(this,
+                    "New account playlist", IconButton.PLUS);
+            createServer.setGravity(
+                    Gravity.CENTER_VERTICAL | Gravity.START);
+            LinearLayout.LayoutParams serverParams =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            serverParams.setMargins(0, Ui.dp(this, 8), 0, 0);
+            box.addView(createServer, serverParams);
+            createServer.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Ui.safeDismiss(dialog);
+                    showNewServerPlaylistName(item);
+                }
+            });
+        }
         Ui.safeShow(MainActivity.this, dialog);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(
@@ -2517,6 +3366,72 @@ public final class MainActivity extends Activity
             dialog.getWindow().setBackgroundDrawable(
                     Ui.color(android.graphics.Color.TRANSPARENT));
         }
+        field.requestFocus();
+        showKeyboard(field);
+    }
+
+    /** Create an account playlist (name + privacy) and save into it. */
+    private void showNewServerPlaylistName(final VideoItem item) {
+        LinearLayout box = dialogBox("New account playlist");
+        final EditText field = new EditText(this);
+        field.setHint("Playlist name");
+        field.setHintTextColor(Ui.TEXT_SECONDARY);
+        field.setTextColor(Ui.TEXT);
+        field.setSingleLine(true);
+        field.setBackground(Ui.focusableBackground(this, Ui.SURFACE, 12));
+        field.setPadding(Ui.dp(this, 14), Ui.dp(this, 10),
+                Ui.dp(this, 14), Ui.dp(this, 10));
+        LinearLayout.LayoutParams fieldParams = new LinearLayout.LayoutParams(
+                Ui.dp(this, tv ? 420 : 280),
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        fieldParams.setMargins(0, Ui.dp(this, 14), 0, Ui.dp(this, 6));
+        box.addView(field, fieldParams);
+        final String[] privacy = {"PRIVATE"};
+        final Button privacyButton = dialogButton(box,
+                "Privacy: Private");
+        privacyButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                privacy[0] = "PRIVATE".equals(privacy[0]) ? "UNLISTED"
+                        : "UNLISTED".equals(privacy[0]) ? "PUBLIC"
+                                : "PRIVATE";
+                privacyButton.setText("Privacy: "
+                        + privacy[0].charAt(0)
+                        + privacy[0].substring(1).toLowerCase(
+                                java.util.Locale.US));
+            }
+        });
+        final Button create = dialogButton(box, "Create and save");
+        final android.app.AlertDialog dialog = showBoxDialog(box, null);
+        create.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String name = field.getText().toString().trim();
+                if (name.isEmpty()) {
+                    toast("Give the playlist a name");
+                    field.requestFocus();
+                    return;
+                }
+                Ui.safeDismiss(dialog);
+                toast("Creating playlist...");
+                io.github.shivytyahoo.youglidetube.lite.core.LibraryStore
+                        .createServerPlaylist(MainActivity.this, name,
+                                privacy[0], item.id,
+                                new io.github.shivytyahoo.youglidetube
+                                        .lite.core.LibraryStore
+                                        .Callback<String>() {
+                                    @Override
+                                    public void onResult(String id) {
+                                        toast("Saved to " + name);
+                                    }
+
+                                    @Override
+                                    public void onError(String message) {
+                                        toast(message);
+                                    }
+                                });
+            }
+        });
         field.requestFocus();
         showKeyboard(field);
     }
@@ -3795,6 +4710,296 @@ public final class MainActivity extends Activity
         cancel.requestFocus();
     }
 
+    // ------------------------------------- subscriptions manage/sort (#26)
+
+    private String subsSort() {
+        return getSharedPreferences("lite_prefs", MODE_PRIVATE)
+                .getString("subs_sort", "latest");
+    }
+
+    private String subsSortLabel() {
+        String sort = subsSort();
+        if ("name".equals(sort)) {
+            return "Channel A-Z";
+        }
+        if ("active".equals(sort)) {
+            return "Most active";
+        }
+        return "Latest";
+    }
+
+    private void cycleSubsSort() {
+        String sort = subsSort();
+        String next = "latest".equals(sort) ? "name"
+                : "name".equals(sort) ? "active" : "latest";
+        getSharedPreferences("lite_prefs", MODE_PRIVATE).edit()
+                .putString("subs_sort", next).apply();
+        if (!lastSubsVideos.isEmpty()) {
+            adapter.setItems(sortedSubsVideos(lastSubsVideos));
+            buildSubsStrip(lastSubsVideos);
+        }
+        toast("Subscriptions sort: " + subsSortLabel());
+    }
+
+    /** Feed order (latest), channel A-Z, or most videos in feed. */
+    private java.util.List<VideoItem> sortedSubsVideos(
+            java.util.List<VideoItem> videos) {
+        java.util.List<VideoItem> sorted =
+                new java.util.ArrayList<VideoItem>(videos);
+        String sort = subsSort();
+        if ("name".equals(sort)) {
+            java.util.Collections.sort(sorted,
+                    new java.util.Comparator<VideoItem>() {
+                        @Override
+                        public int compare(VideoItem a, VideoItem b) {
+                            int byChannel = safeText(a.channel)
+                                    .compareToIgnoreCase(
+                                            safeText(b.channel));
+                            return byChannel != 0 ? byChannel
+                                    : safeText(a.title)
+                                            .compareToIgnoreCase(
+                                                    safeText(b.title));
+                        }
+                    });
+        } else if ("active".equals(sort)) {
+            final java.util.Map<String, Integer> counts =
+                    new java.util.HashMap<String, Integer>();
+            for (VideoItem item : videos) {
+                Integer count = counts.get(item.channelId);
+                counts.put(item.channelId, count == null ? 1 : count + 1);
+            }
+            // Stable sort: inside one channel, feed order stays.
+            java.util.Collections.sort(sorted,
+                    new java.util.Comparator<VideoItem>() {
+                        @Override
+                        public int compare(VideoItem a, VideoItem b) {
+                            Integer ca = counts.get(a.channelId);
+                            Integer cb = counts.get(b.channelId);
+                            return Integer.compare(cb == null ? 0 : cb,
+                                    ca == null ? 0 : ca);
+                        }
+                    });
+        }
+        return sorted;
+    }
+
+    private static String safeText(String value) {
+        return value == null ? "" : value;
+    }
+
+    /**
+     * Manage subscriptions: every subscribed channel with open,
+     * auto-download toggle and unsubscribe. The account list comes
+     * from FEchannels; when that answers empty the channels in the
+     * current feed stand in, so the screen is never a dead end.
+     */
+    private void showManageSubscriptions() {
+        toast("Loading your channels...");
+        io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi
+                .subscribedChannels(new io.github.shivytyahoo
+                        .youglidetube.lite.core.DiscoveryApi.Callback<
+                        java.util.List<io.github.shivytyahoo.youglidetube
+                                .lite.core.DiscoveryApi
+                                .SubscribedChannel>>() {
+                    @Override
+                    public void onResult(java.util.List<io.github
+                            .shivytyahoo.youglidetube.lite.core
+                            .DiscoveryApi.SubscribedChannel> channels) {
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        if (channels.isEmpty()) {
+                            channels = io.github.shivytyahoo.youglidetube
+                                    .lite.core.DiscoveryApi
+                                    .channelsFromFeed(lastSubsVideos);
+                        }
+                        showManageSubscriptionsDialog(channels);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        java.util.List<io.github.shivytyahoo.youglidetube
+                                .lite.core.DiscoveryApi.SubscribedChannel>
+                                channels = io.github.shivytyahoo
+                                .youglidetube.lite.core.DiscoveryApi
+                                .channelsFromFeed(lastSubsVideos);
+                        if (channels.isEmpty()) {
+                            toast("Could not load channels. " + message);
+                        } else {
+                            showManageSubscriptionsDialog(channels);
+                        }
+                    }
+                });
+    }
+
+    private void showManageSubscriptionsDialog(
+            java.util.List<io.github.shivytyahoo.youglidetube.lite.core
+                    .DiscoveryApi.SubscribedChannel> channels) {
+        // Merge feed counts so "Most active" ordering is visible here.
+        java.util.Map<String, Integer> counts =
+                new java.util.HashMap<String, Integer>();
+        for (VideoItem item : lastSubsVideos) {
+            Integer count = counts.get(item.channelId);
+            counts.put(item.channelId, count == null ? 1 : count + 1);
+        }
+        for (io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi
+                .SubscribedChannel channel : channels) {
+            Integer count = counts.get(channel.id);
+            channel.feedCount = count == null ? 0 : count;
+        }
+        String sort = subsSort();
+        if ("name".equals(sort)) {
+            java.util.Collections.sort(channels,
+                    new java.util.Comparator<io.github.shivytyahoo
+                            .youglidetube.lite.core.DiscoveryApi
+                            .SubscribedChannel>() {
+                        @Override
+                        public int compare(io.github.shivytyahoo
+                                .youglidetube.lite.core.DiscoveryApi
+                                .SubscribedChannel a, io.github.shivytyahoo
+                                .youglidetube.lite.core.DiscoveryApi
+                                .SubscribedChannel b) {
+                            return safeText(a.name).compareToIgnoreCase(
+                                    safeText(b.name));
+                        }
+                    });
+        } else if ("active".equals(sort)) {
+            java.util.Collections.sort(channels,
+                    new java.util.Comparator<io.github.shivytyahoo
+                            .youglidetube.lite.core.DiscoveryApi
+                            .SubscribedChannel>() {
+                        @Override
+                        public int compare(io.github.shivytyahoo
+                                .youglidetube.lite.core.DiscoveryApi
+                                .SubscribedChannel a, io.github.shivytyahoo
+                                .youglidetube.lite.core.DiscoveryApi
+                                .SubscribedChannel b) {
+                            return Integer.compare(b.feedCount,
+                                    a.feedCount);
+                        }
+                    });
+        }
+        final LinearLayout box = dialogBox("Manage subscriptions");
+        TextView note = Ui.text(this, channels.size() + " channels - "
+                + "sort: " + subsSortLabel(), 13, Ui.TEXT_SECONDARY,
+                false);
+        box.addView(note);
+        Button first = null;
+        for (final io.github.shivytyahoo.youglidetube.lite.core
+                .DiscoveryApi.SubscribedChannel channel : channels) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setBackground(Ui.rounded(this, Ui.SURFACE, 12));
+            int pad = Ui.dp(this, 12);
+            row.setPadding(pad, pad, pad, pad);
+            LinearLayout.LayoutParams rowParams =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowParams.setMargins(0, Ui.dp(this, 10), 0, 0);
+            TextView name = Ui.text(this,
+                    channel.name.isEmpty() ? channel.id : channel.name,
+                    16, Ui.TEXT, true);
+            name.setMaxLines(1);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.addView(name);
+            String meta = channel.subscriberText;
+            if (channel.feedCount > 0) {
+                meta = (meta.isEmpty() ? "" : meta + " - ")
+                        + channel.feedCount + " in feed";
+            }
+            if (!meta.isEmpty()) {
+                row.addView(Ui.text(this, meta, 12,
+                        Ui.TEXT_SECONDARY, false));
+            }
+            LinearLayout buttons = new LinearLayout(this);
+            buttons.setOrientation(LinearLayout.HORIZONTAL);
+            final Button open = Ui.button(this, "Open");
+            buttons.addView(open);
+            if (first == null) {
+                first = open;
+            }
+            final Button auto = Ui.button(this, "");
+            final Runnable refreshAuto = new Runnable() {
+                @Override
+                public void run() {
+                    auto.setText("Auto-download: "
+                            + (io.github.shivytyahoo.youglidetube.lite
+                                    .core.AutoDownloads.isEnabled(
+                                            MainActivity.this, channel.id)
+                                    ? "On" : "Off"));
+                }
+            };
+            refreshAuto.run();
+            LinearLayout.LayoutParams autoParams = wrap();
+            autoParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+            buttons.addView(auto, autoParams);
+            final Button unsubscribe = Ui.button(this, "Unsubscribe");
+            LinearLayout.LayoutParams unsubParams = wrap();
+            unsubParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+            buttons.addView(unsubscribe, unsubParams);
+            LinearLayout.LayoutParams buttonsParams = wrap();
+            buttonsParams.setMargins(0, Ui.dp(this, 8), 0, 0);
+            row.addView(buttons, buttonsParams);
+            box.addView(row, rowParams);
+            open.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    VideoItem asItem = new VideoItem("", "", channel.name,
+                            "", "");
+                    asItem.channelId = channel.id;
+                    asItem.channelAvatarUrl = channel.avatarUrl;
+                    openChannel(asItem);
+                }
+            });
+            auto.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    boolean on = !io.github.shivytyahoo.youglidetube
+                            .lite.core.AutoDownloads.isEnabled(
+                                    MainActivity.this, channel.id);
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .AutoDownloads.setEnabled(MainActivity.this,
+                                    channel.id, channel.name, on);
+                    refreshAuto.run();
+                }
+            });
+            unsubscribe.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    unsubscribe.setEnabled(false);
+                    unsubscribe.setText("Unsubscribing...");
+                    io.github.shivytyahoo.youglidetube.lite.core
+                            .EngagementApi.unsubscribe(
+                                    MainActivity.this, channel.id,
+                                    new InnerTube.Callback<Boolean>() {
+                                        @Override
+                                        public void onResult(Boolean ok) {
+                                            unsubscribe.setText(
+                                                    "Unsubscribed");
+                                            toast("Unsubscribed from "
+                                                    + channel.name);
+                                        }
+
+                                        @Override
+                                        public void onError(
+                                                String message) {
+                                            unsubscribe.setEnabled(true);
+                                            unsubscribe.setText(
+                                                    "Unsubscribe");
+                                            toast(message);
+                                        }
+                                    });
+                }
+            });
+        }
+        if (channels.isEmpty()) {
+            box.addView(Ui.text(this, "No subscribed channels found.",
+                    14, Ui.TEXT_SECONDARY, false));
+        }
+        showBoxDialog(box, first);
+    }
+
     private void loadSubscriptions() {
         final int seq = ++loadSeq;
         focusInvoker = getCurrentFocus();
@@ -3813,7 +5018,9 @@ public final class MainActivity extends Activity
                 if (isFinishing() || isDestroyed() || seq != loadSeq) { return; }
                 showLoading(false);
                 continuation = page.continuation;
-                adapter.setItems(page.videos);
+                lastSubsVideos = new java.util.ArrayList<VideoItem>(
+                        page.videos);
+                adapter.setItems(sortedSubsVideos(page.videos));
                 buildSubsStrip(page.videos);
                 grid.setSelection(0);
                 if (page.videos.isEmpty()) {
@@ -5093,7 +6300,8 @@ public final class MainActivity extends Activity
             return;
         }
         boolean show = PlaybackService.miniActive
-                && PlaybackService.player != null;
+                && PlaybackService.player != null
+                && "watch".equals(PlaybackService.playerOwner);
         if (PlaybackService.miniActive && !show) {
             Diagnostics.log("Miniplayer blocked: player is null");
         }

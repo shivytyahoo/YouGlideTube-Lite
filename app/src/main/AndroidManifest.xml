@@ -9,9 +9,12 @@
         android:targetSdkVersion="36" />
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Kept: Media3 declares this in its AAR manifest and build.sh
-         has no manifest merger, so this is the only copy. Our own
-         code does not call ConnectivityManager. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Media3 declares this in its AAR manifest and build.sh has no
+         manifest merger, so this is the only copy. Settings also
+         reads the active transport for the Wi-Fi/mobile quality
+         defaults. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -133,6 +136,13 @@
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
             android:resizeableActivity="true" />
         <activity
+            android:name=".LockScreenActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+            android:resizeableActivity="true" />
+        <activity
             android:name=".DownloadsActivity"
             android:exported="false"
             android:supportsPictureInPicture="true"
@@ -207,6 +217,9 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </service>
+        <receiver
+            android:name=".core.AutoDownloads$Receiver"
+            android:exported="false" />
         <receiver
             android:name=".core.SystemExtras$InstallResultReceiver"
             android:exported="false" />
