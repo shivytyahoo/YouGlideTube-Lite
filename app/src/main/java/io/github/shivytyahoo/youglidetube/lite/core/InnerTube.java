@@ -514,14 +514,44 @@ public final class InnerTube {
             Executors.newCachedThreadPool();
     private static final long COMMENTS_TTL_MS = 10 * 60 * 1000L;
 
+    private static String commentsCacheKey(String videoId) {
+        String who = "guest";
+        Auth a = auth;
+        if (a != null && a.signedIn()) {
+            String handle = a.accountHandle();
+            who = "auth:" + (handle == null || handle.isEmpty()
+                    ? String.valueOf(a.accountName()) : handle);
+        }
+        return videoId + "|" + who;
+    }
+
+    /** Drop the cached first page (after posting/replying/editing). */
+    public static void invalidateComments(String videoId) {
+        if (videoId == null) {
+            return;
+        }
+        synchronized (COMMENTS_CACHE) {
+            java.util.Iterator<String> it =
+                    COMMENTS_CACHE.keySet().iterator();
+            while (it.hasNext()) {
+                String key = it.next();
+                if (key.equals(videoId)
+                        || key.startsWith(videoId + "|")) {
+                    it.remove();
+                    COMMENTS_CACHE_AT.remove(key);
+                }
+            }
+        }
+    }
+
     /** Synchronous first-page peek for instant preview paint. */
     public static CommentsPage cachedComments(String videoId) {
         if (videoId == null) {
             return null;
         }
         synchronized (COMMENTS_CACHE) {
-            CommentsPage cached = COMMENTS_CACHE.get(videoId);
-            Long at = COMMENTS_CACHE_AT.get(videoId);
+            CommentsPage cached = COMMENTS_CACHE.get(commentsCacheKey(videoId));
+            Long at = COMMENTS_CACHE_AT.get(commentsCacheKey(videoId));
             if (cached != null && at != null
                     && System.currentTimeMillis() - at
                             < COMMENTS_TTL_MS) {
@@ -551,8 +581,8 @@ public final class InnerTube {
                                 final Callback<CommentsPage> cb) {
         if (continuation == null) {
             synchronized (COMMENTS_CACHE) {
-                CommentsPage cached = COMMENTS_CACHE.get(videoId);
-                Long at = COMMENTS_CACHE_AT.get(videoId);
+                CommentsPage cached = COMMENTS_CACHE.get(commentsCacheKey(videoId));
+                Long at = COMMENTS_CACHE_AT.get(commentsCacheKey(videoId));
                 if (cached != null && at != null
                         && System.currentTimeMillis() - at
                                 < COMMENTS_TTL_MS) {
@@ -562,14 +592,14 @@ public final class InnerTube {
                     return;
                 }
                 List<Callback<CommentsPage>> waiters =
-                        COMMENTS_IN_FLIGHT.get(videoId);
+                        COMMENTS_IN_FLIGHT.get(commentsCacheKey(videoId));
                 if (waiters != null) {
                     waiters.add(cb);
                     return;
                 }
                 waiters = new ArrayList<Callback<CommentsPage>>();
                 waiters.add(cb);
-                COMMENTS_IN_FLIGHT.put(videoId, waiters);
+                COMMENTS_IN_FLIGHT.put(commentsCacheKey(videoId), waiters);
             }
         }
         final long startedMs = System.currentTimeMillis();
@@ -641,8 +671,8 @@ public final class InnerTube {
         }
         List<Callback<CommentsPage>> waiters;
         synchronized (COMMENTS_CACHE) {
-            COMMENTS_CACHE.put(videoId, page);
-            COMMENTS_CACHE_AT.put(videoId,
+            COMMENTS_CACHE.put(commentsCacheKey(videoId), page);
+            COMMENTS_CACHE_AT.put(commentsCacheKey(videoId),
                     System.currentTimeMillis());
             while (COMMENTS_CACHE.size() > 8) {
                 String eldest = COMMENTS_CACHE.keySet().iterator()
@@ -650,7 +680,7 @@ public final class InnerTube {
                 COMMENTS_CACHE.remove(eldest);
                 COMMENTS_CACHE_AT.remove(eldest);
             }
-            waiters = COMMENTS_IN_FLIGHT.remove(videoId);
+            waiters = COMMENTS_IN_FLIGHT.remove(commentsCacheKey(videoId));
         }
         if (waiters == null || waiters.isEmpty()) {
             deliver(cb, page);
@@ -671,7 +701,7 @@ public final class InnerTube {
         }
         List<Callback<CommentsPage>> waiters;
         synchronized (COMMENTS_CACHE) {
-            waiters = COMMENTS_IN_FLIGHT.remove(videoId);
+            waiters = COMMENTS_IN_FLIGHT.remove(commentsCacheKey(videoId));
         }
         if (waiters == null || waiters.isEmpty()) {
             deliverError(cb, e);

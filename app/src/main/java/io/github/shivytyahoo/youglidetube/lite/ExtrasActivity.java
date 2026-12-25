@@ -165,6 +165,7 @@ public final class ExtrasActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
         scroll.setFillViewport(true);
         scroll.setFocusable(false);
         scroll.setFocusableInTouchMode(false);

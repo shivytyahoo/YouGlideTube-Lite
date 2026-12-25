@@ -179,6 +179,7 @@ public final class ExploreActivity extends Activity {
         root.addView(Ui.text(this, "Explore", tv ? 28 : 22, Ui.TEXT, true));
 
         HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setFocusable(false);
         chipScroll.setHorizontalScrollBarEnabled(false);
         chipScroll.setFocusable(false);
         chipScroll.setFocusableInTouchMode(false);
@@ -688,6 +689,7 @@ public final class ExploreActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.addView(shelfTitle(shelf.title));
         HorizontalScrollView rowScroll = new HorizontalScrollView(this);
+        rowScroll.setFocusable(false);
         rowScroll.setHorizontalScrollBarEnabled(false);
         rowScroll.setFocusable(false);
         rowScroll.setFocusableInTouchMode(false);

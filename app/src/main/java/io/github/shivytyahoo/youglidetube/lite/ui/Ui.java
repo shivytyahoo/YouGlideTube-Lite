@@ -73,8 +73,18 @@ public final class Ui {
     public static boolean isTv(Context context) {
         UiModeManager manager =
                 (UiModeManager) context.getSystemService(Context.UI_MODE_SERVICE);
-        return manager != null
-                && manager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
+        if (manager != null
+                && manager.getCurrentModeType()
+                        == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return true;
+        }
+        // Some TV boxes/projectors report normal UI mode; leanback
+        // feature or a non-touchscreen device still means remote-first.
+        android.content.pm.PackageManager pm = context.getPackageManager();
+        return pm != null && (pm.hasSystemFeature(
+                        android.content.pm.PackageManager.FEATURE_LEANBACK)
+                || !pm.hasSystemFeature(
+                        android.content.pm.PackageManager.FEATURE_TOUCHSCREEN));
     }
 
     public static int dp(Context context, float value) {

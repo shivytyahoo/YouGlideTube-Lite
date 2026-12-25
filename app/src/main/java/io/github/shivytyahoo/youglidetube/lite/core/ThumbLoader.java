@@ -70,16 +70,31 @@ public final class ThumbLoader {
                     // Bounded queue: drop the oldest queued request
                     // (its views have usually scrolled away), clean
                     // its de-dup entry, then take the new one.
-                    Runnable oldest = executor.getQueue().poll();
-                    if (oldest instanceof Task) {
-                        forget((Task) oldest);
-                    }
+                    final Runnable oldest = executor.getQueue().poll();
                     if (oldest != null && !executor.isShutdown()) {
                         try {
                             executor.execute(runnable);
+                            // The dropped card may still be on screen:
+                            // retry it shortly instead of leaving it
+                            // blank until rebind.
+                            main.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    try {
+                                        executor.execute(oldest);
+                                    } catch (Exception ignored) {
+                                        if (oldest instanceof Task) {
+                                            forget((Task) oldest);
+                                        }
+                                    }
+                                }
+                            }, 600);
                             return;
                         } catch (Exception ignored) {
                         }
+                    }
+                    if (oldest instanceof Task) {
+                        forget((Task) oldest);
                     }
                     if (runnable instanceof Task) {
                         forget((Task) runnable);

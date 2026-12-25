@@ -412,6 +412,7 @@ public final class MainActivity extends Activity
         // Middle section scrolls when the rail is taller than a short TV
         // viewport; logo and version stay pinned inside the safe area.
         ScrollView railScroll = new ScrollView(this);
+        railScroll.setFocusable(false);
         railScroll.setVerticalScrollBarEnabled(false);
         railScroll.setFocusable(false);
         railScroll.setFocusableInTouchMode(false);
@@ -1555,6 +1556,7 @@ public final class MainActivity extends Activity
         logView.setFocusable(false);
         logView.setFocusableInTouchMode(false);
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
         // Reading area with a visible ring, not an invisible stop.
         scroll.setFocusable(true);
         scroll.setFocusableInTouchMode(false);
@@ -1562,7 +1564,12 @@ public final class MainActivity extends Activity
                 Ui.SURFACE, 12));
         scroll.addView(logView);
         LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
-                Ui.dp(this, tv ? 640 : 320), Ui.dp(this, 320));
+                Ui.dp(this, Math.min(tv ? 640 : 320,
+                        Math.max(240, getResources()
+                                .getConfiguration().screenWidthDp - 96))),
+                Ui.dp(this, Math.max(120, Math.min(320,
+                        getResources().getConfiguration()
+                                .screenHeightDp - 220))));
         scrollParams.setMargins(0, Ui.dp(this, 12), 0, Ui.dp(this, 16));
         box.addView(scroll, scrollParams);
         LinearLayout buttons = new LinearLayout(this);
@@ -2640,6 +2647,40 @@ public final class MainActivity extends Activity
             loadSignedHome(seq, 0);
             return;
         }
+        // Guest recommender shelves (Continue watching / Because you
+        // watched / interests) ride on top of the guest feed.
+        io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi
+                .guestShelves(this, new io.github.shivytyahoo.youglidetube.lite.core.DiscoveryApi.Callback<
+                        java.util.List<io.github.shivytyahoo
+                                .youglidetube.lite.core.DiscoveryApi
+                                .Shelf>>() {
+                    @Override
+                    public void onResult(java.util.List<io.github
+                            .shivytyahoo.youglidetube.lite.core
+                            .DiscoveryApi.Shelf> shelves) {
+                        if (isFinishing() || isDestroyed()
+                                || seq != loadSeq || mode != MODE_HOME
+                                || auth.signedIn()) {
+                            return;
+                        }
+                        java.util.List<VideoItem> top =
+                                new java.util.ArrayList<VideoItem>();
+                        for (io.github.shivytyahoo.youglidetube.lite
+                                .core.DiscoveryApi.Shelf shelf : shelves) {
+                            top.addAll(shelf.videos);
+                            if (top.size() >= 40) {
+                                break;
+                            }
+                        }
+                        if (!top.isEmpty() && adapter.getCount() > 0) {
+                            adapter.prependItems(top);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                    }
+                });
         final java.util.List<String> interests = io.github.shivytyahoo
                 .youglidetube.lite.core.SystemExtras.interests(this);
         InnerTube.home(History.ids(this), new InnerTube.Callback<Page>() {
@@ -4143,11 +4184,22 @@ public final class MainActivity extends Activity
                 if (notices.isEmpty()) {
                     showMessage("No notifications.", false);
                 }
-                if (!notice.videoId.isEmpty()) {
+                if (!notice.postId.isEmpty()
+                        && !notice.channelId.isEmpty()) {
+                    Intent intent = new Intent(MainActivity.this,
+                            ChannelActivity.class);
+                    intent.putExtra(ChannelActivity.EXTRA_CHANNEL_ID,
+                            notice.channelId);
+                    intent.putExtra(ChannelActivity.EXTRA_CHANNEL_NAME, "");
+                    intent.putExtra(ChannelActivity.EXTRA_CHANNEL_AVATAR,
+                            "");
+                    intent.putExtra(ChannelActivity.EXTRA_TAB, "posts");
+                    startActivity(intent);
+                } else if (!notice.videoId.isEmpty()) {
                     VideoItem item = new VideoItem(notice.videoId,
                             notice.title, "", "", "");
                     item.channelId = notice.channelId;
-                    openVideo(item);
+                    openVideo(item, !notice.commentId.isEmpty());
                 } else if (!notice.channelId.isEmpty()) {
                     Intent intent = new Intent(MainActivity.this,
                             ChannelActivity.class);
@@ -4861,6 +4913,10 @@ public final class MainActivity extends Activity
     }
 
     private void openVideo(VideoItem item) {
+        openVideo(item, false);
+    }
+
+    private void openVideo(VideoItem item, boolean openComments) {
         miniInternalNav = true;
         // Watch reparents the same shared view; picture survives.
         PlaybackService.detachVideoView("mini-open-video");
@@ -4871,6 +4927,9 @@ public final class MainActivity extends Activity
         intent.putExtra(WatchActivity.EXTRA_CHANNEL, item.channel);
         intent.putExtra(WatchActivity.EXTRA_CHANNEL_ID, item.channelId);
         intent.putExtra(WatchActivity.EXTRA_CHANNEL_AVATAR, item.channelAvatarUrl);
+        if (openComments) {
+            intent.putExtra(WatchActivity.EXTRA_OPEN_COMMENTS, true);
+        }
         startActivity(intent);
     }
 
@@ -5034,7 +5093,8 @@ public final class MainActivity extends Activity
             return;
         }
         boolean show = PlaybackService.miniActive
-                && PlaybackService.player != null;
+                && PlaybackService.player != null
+                && "watch".equals(PlaybackService.playerOwner);
         if (PlaybackService.miniActive && !show) {
             Diagnostics.log("Miniplayer blocked: player is null");
         }

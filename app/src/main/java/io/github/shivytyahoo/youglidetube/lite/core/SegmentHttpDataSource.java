@@ -413,6 +413,24 @@ public final class SegmentHttpDataSource extends BaseDataSource
                     null, responseHeaders, dataSpec, new byte[0]);
         }
         input = connection.getInputStream();
+        if (responseCode == 200 && dataSpec.position > 0) {
+            // Server ignored the range: skip to the requested byte
+            // instead of feeding file-start bytes as the segment.
+            long toSkip = dataSpec.position;
+            byte[] skipBuffer = new byte[8192];
+            while (toSkip > 0) {
+                long skipped = input.skip(toSkip);
+                if (skipped <= 0) {
+                    int read = input.read(skipBuffer, 0,
+                            (int) Math.min(skipBuffer.length, toSkip));
+                    if (read < 0) {
+                        break;
+                    }
+                    skipped = read;
+                }
+                toSkip -= skipped;
+            }
+        }
         long contentLength = connection.getContentLengthLong();
         if (dataSpec.length != C.LENGTH_UNSET) {
             remaining = dataSpec.length;

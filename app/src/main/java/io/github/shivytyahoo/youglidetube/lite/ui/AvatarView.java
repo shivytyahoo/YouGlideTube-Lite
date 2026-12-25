@@ -69,6 +69,19 @@ public final class AvatarView extends ImageView {
     }
 
     @Override
+    protected void onFocusChanged(boolean gainFocus, int direction,
+                                  android.graphics.Rect previouslyFocusedRect) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
+        invalidate();
+    }
+
+    @Override
+    public void setPressed(boolean pressed) {
+        super.setPressed(pressed);
+        invalidate();
+    }
+
+    @Override
     protected void onDraw(Canvas canvas) {
         if (blob) {
             float r = Math.min(getWidth(), getHeight()) / 2f;

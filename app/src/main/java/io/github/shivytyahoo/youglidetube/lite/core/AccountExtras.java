@@ -622,6 +622,9 @@ public final class AccountExtras {
         public String thumbUrl = "";
         public String videoId = "";
         public String channelId = "";
+        public String commentId = "";
+        public String postId = "";
+        public boolean isShorts;
         public boolean read;
     }
 
@@ -842,7 +845,18 @@ public final class AccountExtras {
                 } else {
                     if (dismissed.contains(notice.id)) {
                         census[2]++;
-                        notice.read = true;
+                        // Dismissed means gone: never resurrect as a
+                        // read row on reload.
+                        JSONArray names0 = o.names();
+                        if (names0 != null) {
+                            for (int i = 0; i < names0.length(); i++) {
+                                collectNotices(
+                                        o.opt(names0.optString(i)), page,
+                                        dismissed, read, seen, depth + 1,
+                                        census, firstKeys);
+                            }
+                        }
+                        return;
                     }
                     // Same id twice in one page (generic/shared id
                     // fields): keep both, suffix the duplicate,
@@ -908,6 +922,38 @@ public final class AccountExtras {
             }
         }
         notice.channelId = channelIdFrom(r, 0);
+        java.util.List<String> urls = new ArrayList<String>();
+        collectStrings(r, urls, 0);
+        for (String value : urls) {
+            if (value.contains("/shorts/")) {
+                notice.isShorts = true;
+            }
+            int lc = value.indexOf("lc=");
+            if (lc >= 0 && notice.commentId.isEmpty()) {
+                String rest = value.substring(lc + 3);
+                int end = 0;
+                while (end < rest.length()
+                        && (Character.isLetterOrDigit(rest.charAt(end))
+                                || rest.charAt(end) == '_'
+                                || rest.charAt(end) == '-'
+                                || rest.charAt(end) == '.')) {
+                    end++;
+                }
+                notice.commentId = rest.substring(0, end);
+            }
+            int post = value.indexOf("/post/");
+            if (post >= 0 && notice.postId.isEmpty()) {
+                String rest = value.substring(post + 6);
+                int end = 0;
+                while (end < rest.length()
+                        && (Character.isLetterOrDigit(rest.charAt(end))
+                                || rest.charAt(end) == '_'
+                                || rest.charAt(end) == '-')) {
+                    end++;
+                }
+                notice.postId = rest.substring(0, end);
+            }
+        }
         notice.read = r.optBoolean("isRead", false)
                 || r.optBoolean("read", false)
                 || "READ".equals(str(r, "readState"))

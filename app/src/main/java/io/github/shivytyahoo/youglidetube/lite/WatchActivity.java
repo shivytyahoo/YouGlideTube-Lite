@@ -482,6 +482,7 @@ public final class WatchActivity extends Activity
         initEngagementState();
         resumePositionMs = History.resumePosition(this, videoId);
         History.add(this, new VideoItem(videoId, title, channel, "", ""));
+        io.github.shivytyahoo.youglidetube.lite.core.SystemExtras.notifyHistoryChanged(this);
         watchStartedMs = System.currentTimeMillis();
         commentsAdapter = new CommentsAdapter();
         upNextAdapter = new UpNextAdapter(this);
@@ -994,6 +995,8 @@ public final class WatchActivity extends Activity
                 applyQualityLock();
                 sourceRetryCount = 0;
                 PlaybackService.playerVideoId = videoId;
+        pendingVideoSwitch = false;
+                pendingVideoSwitch = false;
                 ended = false;
                 player.setMediaSource(source);
                 player.prepare();
@@ -1210,7 +1213,8 @@ public final class WatchActivity extends Activity
     private void fallback(String reason) {
         io.github.shivytyahoo.youglidetube.lite.core.Diagnostics.log(
                 "Playback fallback (client " + clientAttempt + "): " + reason);
-        if (player != null && player.getCurrentPosition() > 0) {
+        if (!pendingVideoSwitch && player != null
+                && player.getCurrentPosition() > 0) {
             resumePositionMs = player.getCurrentPosition();
         }
         if (clientAttempt + 1 < InnerTube.playerClientCount()) {
@@ -1250,6 +1254,12 @@ public final class WatchActivity extends Activity
     }
 
     private void showErrorBox(String message) {
+        // A failed switch must not leave the previous video playing
+        // behind the error box.
+        if (pendingVideoSwitch && player != null) {
+            player.pause();
+        }
+        pendingVideoSwitch = false;
         if (spinner != null) {
             spinner.setVisibility(View.GONE);
         }
@@ -1382,7 +1392,8 @@ public final class WatchActivity extends Activity
         // Keep the position: a retry after a network failure must
         // resume where the video stopped, not restart it. Every
         // ladder flag resets so the full route is available again.
-        if (player != null && player.getCurrentPosition() > 0) {
+        if (!pendingVideoSwitch && player != null
+                && player.getCurrentPosition() > 0) {
             resumePositionMs = player.getCurrentPosition();
         }
         progressiveTried = false;
@@ -1656,6 +1667,7 @@ public final class WatchActivity extends Activity
         resumePositionMs = History.resumePosition(this, videoId);
         watchStartedMs = System.currentTimeMillis();
         History.add(this, new VideoItem(videoId, title, channel, "", ""));
+        io.github.shivytyahoo.youglidetube.lite.core.SystemExtras.notifyHistoryChanged(this);
         // Comments belong to the old video: drop them wholesale.
         commentsLoaded = false;
         commentsLoading = false;
@@ -4067,6 +4079,7 @@ public final class WatchActivity extends Activity
         box.setPadding(pad, pad, pad, pad);
         box.addView(Ui.text(this, "Player Settings", 19, Ui.TEXT, true));
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
@@ -6088,6 +6101,9 @@ public final class WatchActivity extends Activity
                                                                 WatchActivity.this,
                                                                 "Comment posted.",
                                                                 Toast.LENGTH_SHORT);
+                                                        InnerTube.invalidateComments(
+                                                                videoId);
+                                                        commentsLoaded = false;
                                                         loadComments(null);
                                                     }
 
@@ -6349,6 +6365,7 @@ public final class WatchActivity extends Activity
         box.setPadding(pad, pad, pad, pad);
         box.addView(Ui.text(this, "Equalizer", 20, Ui.TEXT, true));
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
         LinearLayout controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(controls);
@@ -7631,6 +7648,8 @@ public final class WatchActivity extends Activity
                                                                     item);
                                                     toggleReplies(item);
                                                 } else {
+                                                    InnerTube.invalidateComments(
+                                                            videoId);
                                                     commentsLoaded = false;
                                                     loadComments(null);
                                                 }
@@ -7670,6 +7689,8 @@ public final class WatchActivity extends Activity
                                                     return;
                                                 }
                                                 item.text = text;
+                                                InnerTube.invalidateComments(
+                                                        videoId);
                                                 commentsAdapter
                                                         .notifyDataSetChanged();
                                                 Ui.safeToast(
@@ -7770,6 +7791,7 @@ public final class WatchActivity extends Activity
                                             return;
                                         }
                                         commentsAdapter.removeItem(item);
+                                        InnerTube.invalidateComments(videoId);
                                         Ui.safeToast(WatchActivity.this,
                                                 "Comment deleted",
                                                 android.widget.Toast
@@ -8135,6 +8157,7 @@ public final class WatchActivity extends Activity
             return row;
         }
         HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setFocusable(false);
         scroll.setHorizontalScrollBarEnabled(false);
         // Fade the trailing edge so a half-visible chip reads as
         // "scroll for more", not as a broken cut-off.
@@ -10177,7 +10200,9 @@ public final class WatchActivity extends Activity
         handler.removeCallbacks(progressTick);
         handler.removeCallbacks(hideControls);
         if (player != null) {
-            resumePositionMs = player.getCurrentPosition();
+            if (!pendingVideoSwitch) {
+                resumePositionMs = player.getCurrentPosition();
+            }
             if (tv) {
                 // getPlayWhenReady, not isPlaying: pausing during
                 // buffering must still resume on return.

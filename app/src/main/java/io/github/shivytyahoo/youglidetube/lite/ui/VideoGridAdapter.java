@@ -63,6 +63,22 @@ public final class VideoGridAdapter extends BaseAdapter {
         notifyDataSetChanged();
     }
 
+    /** Prepend deduped items (guest recommender shelves on Home). */
+    public void prependItems(List<VideoItem> videos) {
+        java.util.Set<String> seen = new java.util.HashSet<String>();
+        for (VideoItem item : items) {
+            seen.add(item.id);
+        }
+        List<VideoItem> fresh = new ArrayList<VideoItem>();
+        for (VideoItem item : videos) {
+            if (item != null && seen.add(item.id)) {
+                fresh.add(item);
+            }
+        }
+        items.addAll(0, fresh);
+        notifyDataSetChanged();
+    }
+
     public void addItems(List<VideoItem> videos) {
         appendAll(videos);
         notifyDataSetChanged();

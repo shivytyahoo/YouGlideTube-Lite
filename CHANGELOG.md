@@ -13,9 +13,32 @@ No Compose, Hilt, Room, Coil, Ktor, OkHttp, Paging, WorkManager or
 AppCompat. Networking is HttpURLConnection, JSON is org.json, both
 built into Android. The APK is about 1 MB.
 
-Current version: **0.0.1 Stable** (versionCode 37), package
+Current version: **0.0.2 Stable** (versionCode 38), package
 `io.github.shivytyahoo.youglidetube.lite`, minSdk 26. The sections
 below are the per-release history, newest first.
+
+## 0.0.2 Stable — full audit: TV, comments, posts, parity
+
+- TV focus is visible and contained: icon/avatar focus rings now
+  redraw the moment focus moves, comment and player panels keep the
+  D-pad inside them, scroll containers no longer swallow focus
+  invisibly, diagnostics fits short TVs, and the Shorts rail fits
+  360dp-high screens. TV boxes that report normal UI mode are now
+  recognised as TVs.
+- Comments and posts: a just-posted comment now appears at once
+  instead of hiding behind a stale cache, own-comment rows bind to
+  the real server row so edit/delete/like/reply work, post and poll
+  votes ignore double-taps, dismissed notifications stay dismissed,
+  and comment/post notifications open the right place.
+- Playback neighbours: switching videos no longer leaks the old
+  video's position into the new one or leaves it playing behind an
+  error, video/music handover clears stale miniplayer state, live
+  streams no longer go black under a high manual quality lock, and
+  the previous Short stops sounding while the next one loads.
+- Parity wiring: guest Continue watching / Because you watched
+  shelves now show on Home, ListenBrainz scrobbling actually fires
+  from Music, and home-screen widgets refresh on play/pause and
+  history changes. README feature list corrected to match the app.
 
 ## 0.0.1 Stable — full TV audit (same-version update)
 

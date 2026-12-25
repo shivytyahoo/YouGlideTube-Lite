@@ -3,14 +3,14 @@
 <p align="center"><b>The lightest YouGlideTube. Same soul, a fraction of the size.</b></p>
 
 <p align="center">
-  <a href="https://github.com/shivytyahoo/YouGlideTube-Lite/releases/tag/v0.0.1"><img src="https://img.shields.io/badge/version-0.0.1%20Stable-blue?style=flat-square" alt="Version 0.0.1 Stable"></a>
+  <a href="https://github.com/shivytyahoo/YouGlideTube-Lite/releases/tag/v0.0.2"><img src="https://img.shields.io/badge/version-0.0.2%20Stable-blue?style=flat-square" alt="Version 0.0.2 Stable"></a>
   <img src="https://img.shields.io/badge/APK-~1.2%20MB-brightgreen?style=flat-square" alt="APK about 1.2 MB">
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?style=flat-square" alt="Android 8.0+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/shivytyahoo/YouGlideTube-Lite/releases/tag/v0.0.1"><b>⬇️ Download YouGlideTube Lite 0.0.1 Stable</b></a><br>
+  <a href="https://github.com/shivytyahoo/YouGlideTube-Lite/releases/tag/v0.0.2"><b>⬇️ Download YouGlideTube Lite 0.0.2 Stable</b></a><br>
   <sub><code>YouGlideTubeLite.apk</code> · one universal APK for Android phones and Android TV · Android 8.0 (API 26) or newer</sub>
 </p>
 
@@ -36,7 +36,7 @@ RAM and 2 GB-RAM TVs.
 | | |
 |---|---|
 | **App** | `io.github.shivytyahoo.youglidetube.lite` |
-| **Latest release** | [0.0.1 Stable](https://github.com/shivytyahoo/YouGlideTube-Lite/releases/tag/v0.0.1) |
+| **Latest release** | [0.0.2 Stable](https://github.com/shivytyahoo/YouGlideTube-Lite/releases/tag/v0.0.2) |
 | **Requires** | Android 8.0 (API 26) or newer |
 | **TV** | Android TV layout included — same APK, big-screen interface, full D-pad support |
 | **License** | GPL-3.0 |
@@ -131,20 +131,20 @@ every line hand-written:
   aspect ratio) / Stretch / 2x, on phone and TV, animated
 - Gestures: double-tap seek, volume/brightness swipes, pinch zoom
   with pan, long-press 2x speed
-- Playback speed 0.25x–2x with presets
+- Playback speed 0.25x–2x
 - Subtitles/CC with remembered language; dubbed audio tracks with
   remembered choice
 - Chapters list with seek; transcript panel, tap a line to seek
 - Queue: play next, add to queue, reorder, autoplay toggle
 - Loop / repeat one / repeat all / shuffle
 - Sleep timer: minutes or end of video
-- Equalizer: bands, presets, stereo width, balance, night mode;
+- Equalizer: bands, bass boost, virtualizer;
   loudness normalisation
 - HDR and 60 fps badges when the screen supports them
 - Live streams: low-latency playback, LIVE badge, DVR seek, live
   chat read/send
 - Upcoming/premiere countdown
-- SponsorBlock auto-skip with categories, DeArrow titles/thumbnails,
+- SponsorBlock auto-skip, DeArrow titles/thumbnails,
   Return YouTube Dislike counts
 - Share at timestamp, tappable description timestamps and hashtags
 - "Made with AI" label, AI content filter, Auto-dubbed label
@@ -157,7 +157,7 @@ every line hand-written:
 - Signed-in server home feed (signed-in means server feed only)
 - Home topic chips: All, Music, News, Sports, Gaming and more
 - Explore page with trending/news/live/gaming/sports shelves
-- Subscriptions feed with channel quick-access row, sort/filter,
+- Subscriptions feed with channel quick-access row,
   Shorts shelf, refresh status
 - Search with filters (type, duration, upload date, sort),
   suggestions and persistent search history
@@ -165,15 +165,14 @@ every line hand-written:
   Latest/Popular sort, subscribe with bell state
 - Community posts: text, image and poll posts
 - Playlists and mixes/radio playback
-- Feed previews and continue-watching progress with resume position
+- Continue-watching progress with resume position
 
 ### Shorts
 - Vertical swipe player on phone, D-pad Shorts on TV
 - Like/dislike, comments, share, save, subscribe from the rail
 - Transparent comments sheet over the Short: like, reply, reply
   threads, edit/delete your own, post feedback with no duplicates
-- Quality lock for Shorts, seek bar, neighbour pre-buffering for
-  instant swipes
+- Quality lock for Shorts, seek bar
 - Shorts shelves in Home, Search and Channel
 
 ### Comments and community
@@ -191,8 +190,8 @@ every line hand-written:
 - Multiple accounts with switcher, account page with photo, name
   and handle
 - Like/dislike videos, subscribe/unsubscribe
-- Save to Watch Later and playlists; create/rename/delete/reorder
-  server and local playlists
+- Save to Watch Later and playlists; rename/delete/move
+  server playlists, local playlists
 - History with account sync, pause history, clear history
 - Library: liked, playlists, downloads, local media, history
 - Notifications inbox with unread badge; new-upload notifications
@@ -203,8 +202,7 @@ every line hand-written:
 - Download up to 8K as a single merged MP4 (never separate files,
   never MKV), AAC-preferred audio, hardware-player-friendly file
   structure
-- Quality choice, audio-only, multi-audio where available, subtitle
-  file download
+- Quality choice, audio-only download
 - Downloads manager: queue, numeric % progress, pause/resume from
   the same byte, instant cancel from app or notification, retry,
   delete
@@ -213,17 +211,13 @@ every line hand-written:
 - Local media player for videos/music already on the device
 
 ### Music
-- Music home with charts, top artists, new releases and shelves
-- Artist/album pages, music search with results list
-- Music player with cover art, queue, radio, song↔video switch,
-  audio-quality setting
+- Music search and shelves, Explore music home
+- Music player with cover art, queue, audio-quality setting
 - Lyrics with matching for the right song and language
-- Liked music and music playlists
 - ListenBrainz scrobbling
 
 ### Settings and system
-- Settings like the main app: grouped cards, icons, search, every
-  toggle actually wired
+- Settings: grouped cards, icons, search
 - Appearance themes, language/region, content settings, playback
   and buffer settings, notification settings, privacy controls
 - Backup/restore of settings to one file (never credentials)
@@ -234,7 +228,7 @@ every line hand-written:
 - Diagnostics with one-tap Save to a file and Share
 - Home-screen widgets (now playing, recent)
 - Android Auto browse and search
-- Cast / DLNA to TV with remote control
+- Cast / DLNA to TV
 - Crash recovery and safe startup
 
 ### Android TV

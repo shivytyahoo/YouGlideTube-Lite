@@ -186,6 +186,8 @@ public final class MusicActivity extends Activity
     private int clientAttempt;
     private long resumePositionMs;
     private boolean ended;
+    private long scrobbleStartMs;
+    private VideoItem scrobbleTrack;
     private boolean seeking;
     private LyricsApi.Lyrics lyrics;
     private boolean shuffleOn;
@@ -523,6 +525,7 @@ public final class MusicActivity extends Activity
             row.addView(card, cardParams);
         }
         HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setFocusable(false);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.addView(row);
         shelvesBox.addView(scroll);
@@ -664,6 +667,7 @@ public final class MusicActivity extends Activity
         }
         refreshChips();
         HorizontalScrollView chipsScroll = new HorizontalScrollView(this);
+        chipsScroll.setFocusable(false);
         chipsScroll.setHorizontalScrollBarEnabled(false);
         chipsScroll.addView(chips);
         panel.addView(chipsScroll);
@@ -729,6 +733,7 @@ public final class MusicActivity extends Activity
         shelvesBox = new LinearLayout(this);
         shelvesBox.setOrientation(LinearLayout.VERTICAL);
         shelvesScroll = new ScrollView(this);
+        shelvesScroll.setFocusable(false);
         shelvesScroll.setVerticalScrollBarEnabled(false);
         shelvesScroll.setFocusable(false);
         shelvesScroll.addView(shelvesBox);
@@ -1377,6 +1382,17 @@ public final class MusicActivity extends Activity
                                 ? View.VISIBLE : View.GONE);
                 if (state == Player.STATE_ENDED && !ended) {
                     ended = true;
+                    if (scrobbleTrack != null && scrobbleStartMs > 0) {
+                        io.github.shivytyahoo.youglidetube.lite.core
+                                .SystemExtras.onTrackFinished(
+                                        MusicActivity.this,
+                                        scrobbleTrack.channel,
+                                        scrobbleTrack.title,
+                                        player.getDuration(),
+                                        System.currentTimeMillis()
+                                                - scrobbleStartMs);
+                        scrobbleStartMs = 0;
+                    }
                     if (sleepAtEndOfSong) {
                         sleepRunnable.run();
                     } else if (repeatMode == 2
@@ -1422,8 +1438,19 @@ public final class MusicActivity extends Activity
         if (index < 0 || index >= queue.size()) {
             return;
         }
+        if (scrobbleTrack != null && scrobbleStartMs > 0) {
+            io.github.shivytyahoo.youglidetube.lite.core.SystemExtras
+                    .onTrackFinished(this, scrobbleTrack.channel,
+                            scrobbleTrack.title,
+                            player == null ? 0 : player.getDuration(),
+                            System.currentTimeMillis() - scrobbleStartMs);
+        }
         queueIndex = index;
         current = queue.get(index);
+        scrobbleTrack = current;
+        scrobbleStartMs = System.currentTimeMillis();
+        io.github.shivytyahoo.youglidetube.lite.core.SystemExtras
+                .onTrackStarted(this, current.channel, current.title, 0);
         ended = false;
         if (player != null) {
             player.setPlaybackSpeed(Settings.playbackSpeed(this));
@@ -1439,6 +1466,7 @@ public final class MusicActivity extends Activity
         }
         PlaybackService.controller = this;
         History.add(this, current);
+        io.github.shivytyahoo.youglidetube.lite.core.SystemExtras.notifyHistoryChanged(this);
         songTitle.setText(current.title);
         songChannel.setText(current.channel);
         nowPlayingText.setText(current.title);
@@ -1830,6 +1858,7 @@ public final class MusicActivity extends Activity
 
     private View buildOptionsRow() {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setFocusable(false);
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -2301,6 +2330,7 @@ public final class MusicActivity extends Activity
         final android.app.AlertDialog dialog =
                 new android.app.AlertDialog.Builder(this).setView(box).create();
         ScrollView queueScroll = new ScrollView(this);
+        queueScroll.setFocusable(false);
         LinearLayout listBox = new LinearLayout(this);
         listBox.setOrientation(LinearLayout.VERTICAL);
         queueScroll.addView(listBox);
@@ -2572,6 +2602,7 @@ public final class MusicActivity extends Activity
     /** Capped scroll area inside a dialog box; add rows to scrollBox. */
     private ScrollView dialogScroll(LinearLayout box) {
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout inner = new LinearLayout(this);
         inner.setOrientation(LinearLayout.VERTICAL);

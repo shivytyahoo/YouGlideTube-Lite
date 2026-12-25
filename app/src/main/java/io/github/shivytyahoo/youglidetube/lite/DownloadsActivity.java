@@ -228,6 +228,7 @@ public final class DownloadsActivity extends Activity {
         column.addView(jobCard);
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
         scroll.setFillViewport(true);
         scroll.setFocusable(false);
         scroll.setFocusableInTouchMode(false);
@@ -1055,7 +1056,8 @@ public final class DownloadsActivity extends Activity {
                             || !isDescendant(next, playerBox)) {
                         return true; // edge: stay in the player
                     }
-                    break;
+                    next.requestFocus();
+                    return true;
                 }
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
                 case KeyEvent.KEYCODE_SPACE:

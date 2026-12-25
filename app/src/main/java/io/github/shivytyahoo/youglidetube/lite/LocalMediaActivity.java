@@ -387,6 +387,7 @@ public final class LocalMediaActivity extends Activity {
         column.addView(summaryView, summaryParams);
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
         scroll.setFillViewport(true);
         listBox = new LinearLayout(this);
         listBox.setOrientation(LinearLayout.VERTICAL);
@@ -995,7 +996,8 @@ public final class LocalMediaActivity extends Activity {
                             || !isDescendant(next, playerBox)) {
                         return true;
                     }
-                    break;
+                    next.requestFocus();
+                    return true;
                 }
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
                 case KeyEvent.KEYCODE_SPACE:

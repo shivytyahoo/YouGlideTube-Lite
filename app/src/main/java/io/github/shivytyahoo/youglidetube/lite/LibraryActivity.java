@@ -205,6 +205,7 @@ public final class LibraryActivity extends Activity {
         root.addView(header);
 
         HorizontalScrollView tabScroll = new HorizontalScrollView(this);
+        tabScroll.setFocusable(false);
         tabScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);

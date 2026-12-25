@@ -84,6 +84,8 @@ public final class ChannelActivity extends Activity {
             activePost;
     private String postCommentsContinuation;
     private boolean postCommentsLoading;
+    private final java.util.Set<String> votesInFlight =
+            new java.util.HashSet<String>();
     private int postCommentsGen;
     private final java.util.List<String> postCreateCandidates =
             new java.util.ArrayList<String>();
@@ -1986,6 +1988,8 @@ public final class ChannelActivity extends Activity {
                         || !isDescendant(next, postSheet)) {
                     return true; // edge: stay in the sheet
                 }
+                next.requestFocus();
+                return true;
             }
         }
         // Long-press OK on a focused card opens the video menu.
@@ -2192,12 +2196,16 @@ public final class ChannelActivity extends Activity {
         if (!requirePostSignIn(like ? "like posts" : "dislike posts")) {
             return;
         }
+        if (!votesInFlight.add("post:" + post.id)) {
+            return; // double-tap: one vote in flight per post
+        }
         final String endpoint = like
                 ? (post.isLiked ? post.unlikeEndpointJson
                         : post.likeEndpointJson)
                 : (post.isDisliked ? post.undislikeEndpointJson
                         : post.dislikeEndpointJson);
         if (endpoint == null || endpoint.isEmpty()) {
+            votesInFlight.remove("post:" + post.id);
             toast("This post cannot be reacted to here. "
                     + "Try signing in with web login.");
             io.github.shivytyahoo.youglidetube.lite.core.Diagnostics
@@ -2227,6 +2235,7 @@ public final class ChannelActivity extends Activity {
                         new InnerTube.Callback<Boolean>() {
                             @Override
                             public void onResult(Boolean ok) {
+                                votesInFlight.remove("post:" + post.id);
                                 io.github.shivytyahoo.youglidetube.lite
                                         .core.Diagnostics.log(
                                                 "Post vote accepted like="
@@ -2235,6 +2244,7 @@ public final class ChannelActivity extends Activity {
 
                             @Override
                             public void onError(String message) {
+                                votesInFlight.remove("post:" + post.id);
                                 post.isLiked = wasLiked;
                                 post.isDisliked = wasDisliked;
                                 post.likeText = wasLikeText;
@@ -2280,8 +2290,12 @@ public final class ChannelActivity extends Activity {
         if (!requirePostSignIn("vote in polls")) {
             return;
         }
+        if (!votesInFlight.add("poll:" + post.id)) {
+            return;
+        }
         if (choice.voteEndpointJson == null
                 || choice.voteEndpointJson.isEmpty()) {
+            votesInFlight.remove("poll:" + post.id);
             toast("Poll voting is not available for this post here.");
             io.github.shivytyahoo.youglidetube.lite.core.Diagnostics
                     .log("Poll vote no endpoint");
@@ -2301,6 +2315,7 @@ public final class ChannelActivity extends Activity {
                         new InnerTube.Callback<Boolean>() {
                             @Override
                             public void onResult(Boolean ok) {
+                                votesInFlight.remove("poll:" + post.id);
                                 toast("Vote counted.");
                                 // Percentages only ride the signed-in
                                 // post list after voting; pull the
@@ -2310,6 +2325,7 @@ public final class ChannelActivity extends Activity {
 
                             @Override
                             public void onError(String message) {
+                                votesInFlight.remove("poll:" + post.id);
                                 for (int i = 0; i < post.poll.size()
                                         && i < wasSelected.length; i++) {
                                     post.poll.get(i).selected =
@@ -2634,7 +2650,11 @@ public final class ChannelActivity extends Activity {
                                     java.util.List<io.github.shivytyahoo
                                             .youglidetube.lite.core.Models
                                             .CommentItem> fresh =
-                                            result.page.comments;
+                                            new java.util.ArrayList<io.github
+                                                    .shivytyahoo.youglidetube
+                                                    .lite.core.Models
+                                                    .CommentItem>(
+                                                    result.page.comments);
                                     if (!pendingPostOwnText.isEmpty()) {
                                         movePostOwnToTop(fresh);
                                     }
@@ -2701,6 +2721,7 @@ public final class ChannelActivity extends Activity {
         mine.text = text;
         mine.isOwn = true;
         mine.isReply = reply;
+        mine.commentId = "local:" + System.currentTimeMillis();
         return mine;
     }
 
@@ -2716,7 +2737,9 @@ public final class ChannelActivity extends Activity {
                             && auth.accountHandle().equals(item.author))
                     || (auth.accountName() != null
                             && auth.accountName().equals(item.author));
-            if (mine && pendingPostOwnText.equals(item.text)) {
+            if (mine && pendingPostOwnText.equals(item.text)
+                    && (item.commentId == null
+                            || !item.commentId.startsWith("local:"))) {
                 fresh.remove(i);
                 fresh.add(0, item);
                 pendingPostOwnText = "";
@@ -2736,6 +2759,12 @@ public final class ChannelActivity extends Activity {
                                     && gen == postCommentsGen
                                     && !pendingPostOwnText.isEmpty()
                                     && !postCommentsLoading) {
+                                if (activePost != null) {
+                                    io.github.shivytyahoo.youglidetube
+                                            .lite.core.DiscoveryApi
+                                            .invalidatePostComments(
+                                                    activePost.id);
+                                }
                                 loadPostComments(null, false);
                             }
                         }

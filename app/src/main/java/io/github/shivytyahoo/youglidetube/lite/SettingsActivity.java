@@ -204,6 +204,7 @@ public final class SettingsActivity extends Activity {
         rootBox.addView(searchField, searchParams);
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFocusable(false);
         scroll.setFocusableInTouchMode(false);
@@ -1195,6 +1196,7 @@ public final class SettingsActivity extends Activity {
         box.setPadding(pad, pad, pad, pad);
         box.addView(Ui.text(this, title, 18, Ui.TEXT, true));
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout options = new LinearLayout(this);
         options.setOrientation(LinearLayout.VERTICAL);
@@ -1317,10 +1319,16 @@ public final class SettingsActivity extends Activity {
                 Ui.TEXT_SECONDARY, false);
         logView.setTextIsSelectable(true);
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
         scroll.setFocusable(true);
         scroll.addView(logView);
         LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
-                Ui.dp(this, tv ? 640 : 320), Ui.dp(this, 320));
+                Ui.dp(this, Math.min(tv ? 640 : 320,
+                        Math.max(240, getResources()
+                                .getConfiguration().screenWidthDp - 96))),
+                Ui.dp(this, Math.max(120, Math.min(320,
+                        getResources().getConfiguration()
+                                .screenHeightDp - 220))));
         scrollParams.setMargins(0, Ui.dp(this, 12), 0, Ui.dp(this, 16));
         box.addView(scroll, scrollParams);
         LinearLayout buttons = new LinearLayout(this);

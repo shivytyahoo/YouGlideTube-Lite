@@ -763,6 +763,11 @@ public final class ShortsActivity extends Activity {
         if (newIndex < 0 || newIndex >= items.size()) {
             return;
         }
+        if (newIndex != index && player != null) {
+            // Never let the previous Short keep sounding behind the
+            // next one's poster while it resolves.
+            player.pause();
+        }
         index = newIndex;
         if (commentsOpen) {
             toggleCommentsSheet(false);
@@ -1388,6 +1393,8 @@ public final class ShortsActivity extends Activity {
                             || !isDescendant(next, commentsSheet)) {
                         return true; // edge: stay in the sheet
                     }
+                    next.requestFocus();
+                    return true;
                 }
             }
             return super.dispatchKeyEvent(event);
@@ -1889,6 +1896,7 @@ public final class ShortsActivity extends Activity {
         // Re-wrap: the builder already holds box; put box inside a
         // capped ScrollView and hand that to the dialog instead.
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
         scroll.setVerticalScrollBarEnabled(false);
         if (box.getParent() instanceof ViewGroup) {
             ((ViewGroup) box.getParent()).removeView(box);
@@ -2208,10 +2216,13 @@ public final class ShortsActivity extends Activity {
                         }
                         if (token == null || sortReplacePending) {
                             sortReplacePending = false;
+                            java.util.List<CommentItem> fresh =
+                                    new java.util.ArrayList<CommentItem>(
+                                            page.comments);
                             if (!pendingOwnText.isEmpty()) {
-                                moveOwnCommentToTop(page.comments);
+                                moveOwnCommentToTop(fresh);
                             }
-                            commentsAdapter.setItems(page.comments);
+                            commentsAdapter.setItems(fresh);
                         } else {
                             commentsAdapter.addItems(page.comments);
                         }
@@ -2282,6 +2293,7 @@ public final class ShortsActivity extends Activity {
         mine.text = text;
         mine.isOwn = true;
         mine.isReply = isReply;
+        mine.commentId = "local:" + System.currentTimeMillis();
         return mine;
     }
 
@@ -2295,7 +2307,9 @@ public final class ShortsActivity extends Activity {
                             && auth.accountHandle().equals(item.author))
                     || (auth.accountName() != null
                             && auth.accountName().equals(item.author));
-            if (mine && pendingOwnText.equals(item.text)) {
+            if (mine && pendingOwnText.equals(item.text)
+                    && (item.commentId == null
+                            || !item.commentId.startsWith("local:"))) {
                 fresh.remove(i);
                 fresh.add(0, item);
                 highlightCommentKey = commentsAdapter.keyOf(item);
@@ -2322,6 +2336,7 @@ public final class ShortsActivity extends Activity {
                                     && !pendingOwnText.isEmpty()
                                     && forId.equals(commentsForId)
                                     && !commentsLoading) {
+                                InnerTube.invalidateComments(forId);
                                 commentsLoaded = false;
                                 loadShortsComments(null);
                             }
@@ -4581,6 +4596,11 @@ public final class ShortsActivity extends Activity {
         return tv && viewportHeightDp() < 600;
     }
 
+    /** Very short TV (360dp): rail must still fit whole. */
+    private boolean tinyRail() {
+        return tv && viewportHeightDp() < 480;
+    }
+
     /** Mid-height TV: smaller rail so it still fits whole. */
     private boolean mediumRail() {
         return tv && !compactRail() && viewportHeightDp() < 720;
@@ -4606,7 +4626,8 @@ public final class ShortsActivity extends Activity {
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER_HORIZONTAL);
-        int size = Ui.dp(this, compactRail() ? 44
+        int size = Ui.dp(this, tinyRail() ? 36
+                : compactRail() ? 44
                 : mediumRail() ? 48 : tv ? 56 : 48);
         item.addView(button, new LinearLayout.LayoutParams(size, size));
         LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
@@ -4616,7 +4637,8 @@ public final class ShortsActivity extends Activity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 Ui.dp(this, 64), ViewGroup.LayoutParams.WRAP_CONTENT);
         params.setMargins(0, Ui.dp(this,
-                compactRail() ? 4 : mediumRail() ? 6 : 10), 0, 0);
+                tinyRail() ? 2 : compactRail() ? 4
+                        : mediumRail() ? 6 : 10), 0, 0);
         item.setLayoutParams(params);
         return item;
     }
