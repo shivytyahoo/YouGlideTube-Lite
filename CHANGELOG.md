@@ -30,11 +30,10 @@ below are the per-release history, newest first.
   the real server row so edit/delete/like/reply work, post and poll
   votes ignore double-taps, dismissed notifications stay dismissed,
   and comment/post notifications open the right place.
-- Playback neighbours: switching videos no longer leaks the old
-  video's position into the new one or leaves it playing behind an
-  error, video/music handover clears stale miniplayer state, live
-  streams no longer go black under a high manual quality lock, and
-  the previous Short stops sounding while the next one loads.
+- Playback restored to the exact 0.0.1 method (same-version
+  update): the audit round's playback-path changes were reverted
+  wholesale after video start broke, keeping only the TV focus,
+  comments/posts and parity-wiring fixes.
 - Parity wiring: guest Continue watching / Because you watched
   shelves now show on Home, ListenBrainz scrobbling actually fires
   from Music, and home-screen widgets refresh on play/pause and

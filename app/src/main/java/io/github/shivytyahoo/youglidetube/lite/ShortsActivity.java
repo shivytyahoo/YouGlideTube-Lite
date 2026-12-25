@@ -763,11 +763,6 @@ public final class ShortsActivity extends Activity {
         if (newIndex < 0 || newIndex >= items.size()) {
             return;
         }
-        if (newIndex != index && player != null) {
-            // Never let the previous Short keep sounding behind the
-            // next one's poster while it resolves.
-            player.pause();
-        }
         index = newIndex;
         if (commentsOpen) {
             toggleCommentsSheet(false);

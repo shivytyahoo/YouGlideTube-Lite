@@ -5093,8 +5093,7 @@ public final class MainActivity extends Activity
             return;
         }
         boolean show = PlaybackService.miniActive
-                && PlaybackService.player != null
-                && "watch".equals(PlaybackService.playerOwner);
+                && PlaybackService.player != null;
         if (PlaybackService.miniActive && !show) {
             Diagnostics.log("Miniplayer blocked: player is null");
         }

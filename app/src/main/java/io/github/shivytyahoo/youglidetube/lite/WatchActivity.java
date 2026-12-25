@@ -482,7 +482,6 @@ public final class WatchActivity extends Activity
         initEngagementState();
         resumePositionMs = History.resumePosition(this, videoId);
         History.add(this, new VideoItem(videoId, title, channel, "", ""));
-        io.github.shivytyahoo.youglidetube.lite.core.SystemExtras.notifyHistoryChanged(this);
         watchStartedMs = System.currentTimeMillis();
         commentsAdapter = new CommentsAdapter();
         upNextAdapter = new UpNextAdapter(this);
@@ -995,8 +994,6 @@ public final class WatchActivity extends Activity
                 applyQualityLock();
                 sourceRetryCount = 0;
                 PlaybackService.playerVideoId = videoId;
-        pendingVideoSwitch = false;
-                pendingVideoSwitch = false;
                 ended = false;
                 player.setMediaSource(source);
                 player.prepare();
@@ -1213,8 +1210,7 @@ public final class WatchActivity extends Activity
     private void fallback(String reason) {
         io.github.shivytyahoo.youglidetube.lite.core.Diagnostics.log(
                 "Playback fallback (client " + clientAttempt + "): " + reason);
-        if (!pendingVideoSwitch && player != null
-                && player.getCurrentPosition() > 0) {
+        if (player != null && player.getCurrentPosition() > 0) {
             resumePositionMs = player.getCurrentPosition();
         }
         if (clientAttempt + 1 < InnerTube.playerClientCount()) {
@@ -1254,12 +1250,6 @@ public final class WatchActivity extends Activity
     }
 
     private void showErrorBox(String message) {
-        // A failed switch must not leave the previous video playing
-        // behind the error box.
-        if (pendingVideoSwitch && player != null) {
-            player.pause();
-        }
-        pendingVideoSwitch = false;
         if (spinner != null) {
             spinner.setVisibility(View.GONE);
         }
@@ -1392,8 +1382,7 @@ public final class WatchActivity extends Activity
         // Keep the position: a retry after a network failure must
         // resume where the video stopped, not restart it. Every
         // ladder flag resets so the full route is available again.
-        if (!pendingVideoSwitch && player != null
-                && player.getCurrentPosition() > 0) {
+        if (player != null && player.getCurrentPosition() > 0) {
             resumePositionMs = player.getCurrentPosition();
         }
         progressiveTried = false;
@@ -1667,7 +1656,6 @@ public final class WatchActivity extends Activity
         resumePositionMs = History.resumePosition(this, videoId);
         watchStartedMs = System.currentTimeMillis();
         History.add(this, new VideoItem(videoId, title, channel, "", ""));
-        io.github.shivytyahoo.youglidetube.lite.core.SystemExtras.notifyHistoryChanged(this);
         // Comments belong to the old video: drop them wholesale.
         commentsLoaded = false;
         commentsLoading = false;
@@ -10200,9 +10188,7 @@ public final class WatchActivity extends Activity
         handler.removeCallbacks(progressTick);
         handler.removeCallbacks(hideControls);
         if (player != null) {
-            if (!pendingVideoSwitch) {
-                resumePositionMs = player.getCurrentPosition();
-            }
+            resumePositionMs = player.getCurrentPosition();
             if (tv) {
                 // getPlayWhenReady, not isPlaying: pausing during
                 // buffering must still resume on return.

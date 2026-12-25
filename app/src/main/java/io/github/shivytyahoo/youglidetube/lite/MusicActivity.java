@@ -186,8 +186,6 @@ public final class MusicActivity extends Activity
     private int clientAttempt;
     private long resumePositionMs;
     private boolean ended;
-    private long scrobbleStartMs;
-    private VideoItem scrobbleTrack;
     private boolean seeking;
     private LyricsApi.Lyrics lyrics;
     private boolean shuffleOn;
@@ -1382,17 +1380,6 @@ public final class MusicActivity extends Activity
                                 ? View.VISIBLE : View.GONE);
                 if (state == Player.STATE_ENDED && !ended) {
                     ended = true;
-                    if (scrobbleTrack != null && scrobbleStartMs > 0) {
-                        io.github.shivytyahoo.youglidetube.lite.core
-                                .SystemExtras.onTrackFinished(
-                                        MusicActivity.this,
-                                        scrobbleTrack.channel,
-                                        scrobbleTrack.title,
-                                        player.getDuration(),
-                                        System.currentTimeMillis()
-                                                - scrobbleStartMs);
-                        scrobbleStartMs = 0;
-                    }
                     if (sleepAtEndOfSong) {
                         sleepRunnable.run();
                     } else if (repeatMode == 2
@@ -1438,19 +1425,8 @@ public final class MusicActivity extends Activity
         if (index < 0 || index >= queue.size()) {
             return;
         }
-        if (scrobbleTrack != null && scrobbleStartMs > 0) {
-            io.github.shivytyahoo.youglidetube.lite.core.SystemExtras
-                    .onTrackFinished(this, scrobbleTrack.channel,
-                            scrobbleTrack.title,
-                            player == null ? 0 : player.getDuration(),
-                            System.currentTimeMillis() - scrobbleStartMs);
-        }
         queueIndex = index;
         current = queue.get(index);
-        scrobbleTrack = current;
-        scrobbleStartMs = System.currentTimeMillis();
-        io.github.shivytyahoo.youglidetube.lite.core.SystemExtras
-                .onTrackStarted(this, current.channel, current.title, 0);
         ended = false;
         if (player != null) {
             player.setPlaybackSpeed(Settings.playbackSpeed(this));
@@ -1466,7 +1442,6 @@ public final class MusicActivity extends Activity
         }
         PlaybackService.controller = this;
         History.add(this, current);
-        io.github.shivytyahoo.youglidetube.lite.core.SystemExtras.notifyHistoryChanged(this);
         songTitle.setText(current.title);
         songChannel.setText(current.channel);
         nowPlayingText.setText(current.title);
