@@ -544,11 +544,6 @@ public final class PlaybackService extends Service {
                         requestAudioFocus();
                     }
                     refreshFromPlayer();
-                    if (appContext != null) {
-                        io.github.shivytyahoo.youglidetube.lite.core
-                                .SystemExtras.publishPlaybackState(
-                                        appContext, isPlaying);
-                    }
                 }
 
                 @Override
@@ -1161,12 +1156,6 @@ public final class PlaybackService extends Service {
             if (box != null) {
                 builder.setMinVideoSize(box[0], box[1]);
                 builder.setMaxVideoSize(box[2], box[3]);
-            } else if (heights.isEmpty()) {
-                // Live/HLS: rung list unknown yet. A minimum size
-                // above every live track would black the picture;
-                // cap at the lock instead and let tracks load.
-                builder.setMinVideoSize(0, 0);
-                builder.setMaxVideoSize(10000, effective);
             } else {
                 builder.setMinVideoSize(0, effective);
                 builder.setMaxVideoSize(10000, effective);
@@ -1896,20 +1885,6 @@ public final class PlaybackService extends Service {
             io.github.shivytyahoo.youglidetube.lite.core.Diagnostics.log(
                     "Player claimed by " + owner + ", previous ("
                             + playerOwner + ") released");
-            if (!owner.equals(playerOwner)) {
-                // Session state belonged to the released player:
-                // never leave a stale mini dock / title behind.
-                miniActive = false;
-                playerVideoId = null;
-                title = "";
-                channel = "";
-                videoId = "";
-                playing = false;
-                if (appContext != null) {
-                    io.github.shivytyahoo.youglidetube.lite.core
-                            .SystemExtras.clearNowPlaying(appContext);
-                }
-            }
         }
         player = next;
         playerOwner = owner;
